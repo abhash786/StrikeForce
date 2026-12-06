@@ -1,8 +1,21 @@
 export type BgmKind = 'none' | 'title' | 'stage' | 'boss';
 
+const BGM_URLS: Record<Exclude<BgmKind, 'none'>, string> = {
+  title: 'assets/audio/bgm_title.mp3',
+  stage: 'assets/audio/bgm_stage.mp3',
+  boss: 'assets/audio/bgm_boss.mp3',
+};
+
+const BGM_VOLUMES: Record<Exclude<BgmKind, 'none'>, number> = {
+  title: 0.34,
+  stage: 0.38,
+  boss: 0.42,
+};
+
 class SoundManager {
   private ctx: AudioContext | null = null;
   private sfxBus: AudioNode | null = null;
+  private bgmBus: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private riflePulseBuffers: AudioBuffer[] = [];
   private rifleRapidBuffers: AudioBuffer[] = [];
@@ -10,9 +23,16 @@ class SoundManager {
   private muted = false;
   private unlocked = false;
   private currentBgm: BgmKind = 'none';
-  private titleAudio: HTMLAudioElement | null = null;
-  private stageAudio: HTMLAudioElement | null = null;
-  private bossAudio: HTMLAudioElement | null = null;
+
+  // WebAudio decoded BGM buffers for gapless, non-ducking continuous playback
+  private bgmBuffers = new Map<Exclude<BgmKind, 'none'>, AudioBuffer>();
+  private bgmLoading = new Set<Exclude<BgmKind, 'none'>>();
+  private activeBgmSource: AudioBufferSourceNode | null = null;
+  private activeBgmGain: GainNode | null = null;
+  private activeBgmKind: BgmKind = 'none';
+
+  // Fallback HTMLAudioElements (used only while WebAudio buffer decodes or if fetch fails)
+  private fallbackAudios = new Map<Exclude<BgmKind, 'none'>, HTMLAudioElement>();
   private lastPlayTimes = new Map<string, number>();
 
   public isMuted(): boolean {
@@ -21,6 +41,9 @@ class SoundManager {
 
   public setMuted(mute: boolean): void {
     this.muted = mute;
+    if (this.bgmBus && this.ctx) {
+      this.bgmBus.gain.setTargetAtTime(mute ? 0 : 1, this.ctx.currentTime, 0.04);
+    }
     this.syncBgmPlayback();
   }
 
@@ -35,6 +58,7 @@ class SoundManager {
         window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (AudioCtx) {
         this.ctx = new AudioCtx();
+        // Dedicated SFX bus with its own compressor so loud SFX never clip or duck the BGM
         const comp = this.ctx.createDynamicsCompressor();
         comp.threshold.setValueAtTime(-12, this.ctx.currentTime);
         comp.knee.setValueAtTime(10, this.ctx.currentTime);
@@ -43,71 +67,142 @@ class SoundManager {
         comp.release.setValueAtTime(0.09, this.ctx.currentTime);
         comp.connect(this.ctx.destination);
         this.sfxBus = comp;
+
+        // Completely independent parallel BGM bus straight to destination
+        this.bgmBus = this.ctx.createGain();
+        this.bgmBus.gain.setValueAtTime(this.muted ? 0 : 1, this.ctx.currentTime);
+        this.bgmBus.connect(this.ctx.destination);
+
         this.createNoiseBuffer();
         this.createWeaponBuffers();
       }
     }
     if (this.ctx && this.ctx.state === 'suspended') {
-      this.ctx.resume().catch(() => {});
+      this.ctx.resume().then(() => this.syncBgmPlayback()).catch(() => {});
     }
-    if (!this.titleAudio) {
-      this.titleAudio = new Audio('assets/audio/bgm_title.mp3');
-      this.titleAudio.loop = true;
-      this.titleAudio.volume = 0.34;
-    }
-    if (!this.stageAudio) {
-      this.stageAudio = new Audio('assets/audio/bgm_stage.mp3');
-      this.stageAudio.loop = true;
-      this.stageAudio.volume = 0.36;
-    }
-    if (!this.bossAudio) {
-      this.bossAudio = new Audio('assets/audio/bgm_boss.mp3');
-      this.bossAudio.loop = true;
-      this.bossAudio.volume = 0.4;
-    }
+    (['title', 'stage', 'boss'] as Array<Exclude<BgmKind, 'none'>>).forEach((k) => {
+      if (!this.fallbackAudios.has(k)) {
+        const el = new Audio(BGM_URLS[k]);
+        el.loop = true;
+        el.volume = BGM_VOLUMES[k];
+        this.fallbackAudios.set(k, el);
+      }
+      this.preloadBgmBuffer(k);
+    });
     this.unlocked = true;
     this.syncBgmPlayback();
   }
 
+  private preloadBgmBuffer(kind: Exclude<BgmKind, 'none'>): void {
+    if (!this.ctx || this.bgmBuffers.has(kind) || this.bgmLoading.has(kind)) return;
+    this.bgmLoading.add(kind);
+    fetch(BGM_URLS[kind])
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.arrayBuffer();
+      })
+      .then((ab) => {
+        if (!this.ctx) return null;
+        return this.ctx.decodeAudioData(ab);
+      })
+      .then((decoded) => {
+        this.bgmLoading.delete(kind);
+        if (!decoded) return;
+        this.bgmBuffers.set(kind, decoded);
+        if (this.currentBgm === kind && this.activeBgmKind !== kind) {
+          this.syncBgmPlayback();
+        }
+      })
+      .catch(() => {
+        this.bgmLoading.delete(kind);
+      });
+  }
+
   public playBgm(kind: BgmKind): void {
-    if (this.currentBgm === kind) return;
+    const changed = this.currentBgm !== kind;
     this.currentBgm = kind;
+    if (!changed) {
+      // Ensure playback didn't stall on autoplay policy or tab switch
+      if (this.unlocked && !this.muted && kind !== 'none') {
+        if (this.ctx && this.ctx.state === 'suspended') {
+          this.ctx.resume().catch(() => {});
+        }
+        if (this.activeBgmKind !== kind) {
+          this.syncBgmPlayback();
+        }
+      }
+      return;
+    }
     this.syncBgmPlayback();
+  }
+
+  private stopWebAudioBgm(fadeSec = 0.18): void {
+    if (this.activeBgmSource && this.activeBgmGain && this.ctx) {
+      const src = this.activeBgmSource;
+      const gain = this.activeBgmGain;
+      const now = this.ctx.currentTime;
+      try {
+        gain.gain.cancelScheduledValues(now);
+        gain.gain.setValueAtTime(gain.gain.value, now);
+        gain.gain.linearRampToValueAtTime(0.0001, now + fadeSec);
+        src.stop(now + fadeSec + 0.02);
+      } catch {
+        // Ignore already-stopped source
+      }
+    }
+    this.activeBgmSource = null;
+    this.activeBgmGain = null;
+    this.activeBgmKind = 'none';
+  }
+
+  private stopAllFallbackAudios(except?: Exclude<BgmKind, 'none'>): void {
+    this.fallbackAudios.forEach((el, k) => {
+      if (k !== except && !el.paused) {
+        el.pause();
+      }
+    });
   }
 
   private syncBgmPlayback(): void {
     if (!this.unlocked) return;
-    const stopTrack = (el: HTMLAudioElement | null) => {
-      if (!el) return;
-      if (!el.paused) {
-        el.pause();
-      }
-    };
     if (this.muted || this.currentBgm === 'none') {
-      stopTrack(this.titleAudio);
-      stopTrack(this.stageAudio);
-      stopTrack(this.bossAudio);
+      this.stopWebAudioBgm(0.12);
+      this.stopAllFallbackAudios();
       return;
     }
-    if (this.currentBgm === 'title') {
-      stopTrack(this.stageAudio);
-      stopTrack(this.bossAudio);
-      if (this.titleAudio) {
-        this.titleAudio.play().catch(() => {});
+
+    const kind = this.currentBgm;
+    const decoded = this.bgmBuffers.get(kind);
+    if (decoded && this.ctx && this.bgmBus) {
+      this.stopAllFallbackAudios();
+      if (this.activeBgmKind === kind && this.activeBgmSource) {
+        return;
       }
-    } else if (this.currentBgm === 'stage') {
-      stopTrack(this.titleAudio);
-      stopTrack(this.bossAudio);
-      if (this.stageAudio) {
-        this.stageAudio.play().catch(() => {});
-      }
-    } else if (this.currentBgm === 'boss') {
-      stopTrack(this.titleAudio);
-      stopTrack(this.stageAudio);
-      if (this.bossAudio) {
-        this.bossAudio.currentTime = 0;
-        this.bossAudio.play().catch(() => {});
-      }
+      this.stopWebAudioBgm(0.2);
+      const src = this.ctx.createBufferSource();
+      src.buffer = decoded;
+      src.loop = true;
+      const gain = this.ctx.createGain();
+      const now = this.ctx.currentTime;
+      const targetVol = BGM_VOLUMES[kind];
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(targetVol, now + 0.25);
+      src.connect(gain);
+      gain.connect(this.bgmBus);
+      src.start(now);
+      this.activeBgmSource = src;
+      this.activeBgmGain = gain;
+      this.activeBgmKind = kind;
+      return;
+    }
+
+    // Fallback HTMLAudio while WebAudio buffer is decoding
+    this.stopWebAudioBgm(0.1);
+    this.stopAllFallbackAudios(kind);
+    const el = this.fallbackAudios.get(kind);
+    if (el && el.paused) {
+      el.volume = BGM_VOLUMES[kind];
+      el.play().catch(() => {});
     }
   }
 
@@ -456,6 +551,34 @@ class SoundManager {
     notes.forEach((n, idx) => {
       this.playTone(n, n * 1.02, 0.085, 'square', 0.12, idx * 0.06);
     });
+  }
+
+  public bombThrow(): void {
+    if (!this.canTrigger('bombThrow', 120)) return;
+    this.playTone(480, 210, 0.14, 'triangle', 0.14);
+    this.playNoise(0.08, 1200, 0.09);
+  }
+
+  public bombDetonate(): void {
+    if (!this.canTrigger('bombDetonate', 100)) return;
+    this.playNoise(0.55, 340, 0.34);
+    this.playTone(175, 32, 0.48, 'sawtooth', 0.28);
+    this.playTone(95, 28, 0.52, 'sine', 0.3);
+    this.playNoise(0.28, 1100, 0.18, 0.04);
+  }
+
+  public weaponUpgrade(): void {
+    if (!this.canTrigger('weaponUpgrade', 100)) return;
+    const notes = [587, 740, 880, 1175, 1480];
+    notes.forEach((n, idx) => {
+      this.playTone(n, n * 1.04, 0.09, 'square', 0.13, idx * 0.05);
+    });
+  }
+
+  public hoverbikeEngage(): void {
+    if (!this.canTrigger('hoverbike', 200)) return;
+    this.playTone(140, 520, 0.32, 'sawtooth', 0.14);
+    this.playNoise(0.28, 1400, 0.13, 0.05);
   }
 
   public uiClick(): void {

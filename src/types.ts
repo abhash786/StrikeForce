@@ -1,8 +1,10 @@
 export type WeaponType = 'pulse' | 'rapid' | 'spread' | 'laser' | 'homing';
 
-export type PowerUpCode = 'R' | 'S' | 'L' | 'H' | 'B';
+export type PowerUpCode = 'R' | 'S' | 'L' | 'H' | 'B' | 'M';
 
-export type GameScreen = 'title' | 'playing' | 'paused' | 'gameover' | 'victory';
+export type MiniBossKind = 'juggernaut' | 'interceptor' | 'valkyrie';
+
+export type GameScreen = 'splash' | 'title' | 'playing' | 'paused' | 'gameover' | 'victory';
 
 export type DifficultyMode = 'easy' | 'normal' | 'hard';
 
@@ -171,6 +173,19 @@ export interface AmbushDef {
   spawns: EnemySpawnDef[];
 }
 
+export interface MiniBossDef {
+  triggerX: number;
+  name: string;
+  subtitle: string;
+  kind: MiniBossKind;
+  hp: number;
+}
+
+export interface HoverbikeZoneDef {
+  startX: number;
+  endX: number;
+}
+
 export interface StageConfig {
   id: number; // 1..8
   name: string;
@@ -190,7 +205,10 @@ export interface StageConfig {
   hazards: HazardDef[];
   enemies: EnemySpawnDef[];
   supplyPods?: ScriptedSupplyPodDef[];
+  bombPickup?: { x: number; y: number };
   ambush?: AmbushDef;
+  miniBoss?: MiniBossDef;
+  hoverbikeZone?: HoverbikeZoneDef;
   arenaPlatforms: PlatformDef[];
 }
 
@@ -216,6 +234,12 @@ export interface GameStateSnapshot {
   highScore: number;
   lives: number;
   weapon: WeaponType;
+  weaponLevel: number;
+  bombs: number;
+  maxBombs: number;
+  onHoverbike: boolean;
+  bossRush: boolean;
+  miniBossActive: boolean;
   shield: boolean;
   bossActive: boolean;
   bossName: string;
@@ -231,6 +255,7 @@ export interface GameHandle {
   pause(): void;
   resume(): void;
   startStage?(stageNum: number, difficulty?: DifficultyMode): void;
+  startBossRush?(difficulty?: DifficultyMode): void;
   toggleRetroPad?(): boolean;
   setTheme?(theme: ThemeId): void;
   phaser?: unknown;

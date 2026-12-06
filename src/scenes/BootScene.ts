@@ -25,7 +25,7 @@ export class BootScene extends Phaser.Scene {
     const barW = Math.min(w - 64, 340);
     const barH = 14;
     const title = this.add
-      .text(w / 2, h / 2 - 22, 'INITIALIZING NEON VANGUARD...', {
+      .text(w / 2, h / 2 - 22, 'INITIALIZING STRIKEFORCE...', {
         fontFamily: 'Silkscreen, monospace',
         fontSize: '15px',
         color: '#22d3ee',
@@ -42,6 +42,10 @@ export class BootScene extends Phaser.Scene {
       frame.destroy();
       fill.destroy();
     });
+
+    // Company splash logo & StrikeForce S/F emblem
+    this.load.image('company_logo', 'assets/ui/company-logo.png');
+    this.load.image('strikeforce_emblem', 'assets/ui/strikeforce-emblem.png');
 
     // Stage backgrounds (all 8 distinct sectors)
     for (let i = 1; i <= 8; i++) {
@@ -162,6 +166,6 @@ export class BootScene extends Phaser.Scene {
         }
       })
       .catch(() => {});
-    this.scene.start('TitleScene');
+    this.scene.start('SplashScene');
   }
 }

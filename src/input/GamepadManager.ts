@@ -4,7 +4,8 @@ export interface GamepadGameplayState {
   my: number; // -1, 0, 1
   jump: boolean; // A / Cross
   shoot: boolean; // X / Square, B / Circle, R1, R2
-  slide: boolean; // Y / Triangle, L1
+  slide: boolean; // Y / Triangle
+  bomb: boolean; // L1
   lock: boolean; // L2, Select/Back
   start: boolean; // Start / Options
 }
@@ -41,6 +42,7 @@ class GamepadManager {
     jump: false,
     shoot: false,
     slide: false,
+    bomb: false,
     lock: false,
     start: false,
   };
@@ -109,6 +111,7 @@ class GamepadManager {
     jump: boolean;
     shoot: boolean;
     slide: boolean;
+    bomb: boolean;
     lock: boolean;
     start: boolean;
     hasAnyInput: boolean;
@@ -160,7 +163,8 @@ class GamepadManager {
     // Face & shoulder buttons per spec:
     // A/Cross (0): Jump
     // X/Square (2) | B/Circle (1) | R1 (5) | R2 (7): Fire
-    // Y/Triangle (3) | L1 (4): Slide
+    // Y/Triangle (3): Slide
+    // L1 (4): Bomb
     // L2 (6) | Select/Back (8): Aim Lock
     // Start/Options (9): Pause / Menu confirm
     const jump = this.isPressed(p.buttons[0]);
@@ -169,12 +173,13 @@ class GamepadManager {
       this.isPressed(p.buttons[1]) ||
       this.isPressed(p.buttons[5]) ||
       this.isPressed(p.buttons[7], 0.2);
-    const slide = this.isPressed(p.buttons[3]) || this.isPressed(p.buttons[4]);
+    const slide = this.isPressed(p.buttons[3]);
+    const bomb = this.isPressed(p.buttons[4]);
     const lock = this.isPressed(p.buttons[6], 0.2) || this.isPressed(p.buttons[8]);
     const start = this.isPressed(p.buttons[9]);
 
-    const hasAnyInput = mx !== 0 || my !== 0 || jump || shoot || slide || lock || start;
-    return { mx, my, jump, shoot, slide, lock, start, hasAnyInput };
+    const hasAnyInput = mx !== 0 || my !== 0 || jump || shoot || slide || bomb || lock || start;
+    return { mx, my, jump, shoot, slide, bomb, lock, start, hasAnyInput };
   }
 
   public update(): void {
@@ -197,6 +202,7 @@ class GamepadManager {
           jump: false,
           shoot: false,
           slide: false,
+          bomb: false,
           lock: false,
           start: false,
         };
@@ -250,6 +256,7 @@ class GamepadManager {
         jump: chosenState.jump,
         shoot: chosenState.shoot,
         slide: chosenState.slide,
+        bomb: chosenState.bomb,
         lock: chosenState.lock,
         start: chosenState.start,
       };

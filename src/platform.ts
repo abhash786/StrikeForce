@@ -2,7 +2,7 @@ import { DifficultyMode, SaveProgress } from './types';
 import { normalizeThemeId } from './data/themes';
 import { retroController } from './ui/RetroController';
 
-const STORAGE_KEY = 'neon_vanguard_progress_v1';
+const STORAGE_KEY = 'strikeforce_progress_v1';
 
 const DEFAULT_PROGRESS: SaveProgress = {
   highScore: 0,

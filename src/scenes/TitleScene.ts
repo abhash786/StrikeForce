@@ -218,6 +218,12 @@ export class TitleScene extends Phaser.Scene {
       highScore: sharedProgress.highScore,
       lives: DIFFICULTY_MODES[this.selectedMode].lives,
       weapon: 'pulse',
+      weaponLevel: 1,
+      bombs: 1,
+      maxBombs: 5,
+      onHoverbike: false,
+      bossRush: false,
+      miniBossActive: false,
       shield: false,
       bossActive: false,
       bossName: '',
@@ -366,28 +372,45 @@ export class TitleScene extends Phaser.Scene {
     this.muteLabel = muteBtn.label;
     this.uiLayer.add(muteBtn.container);
 
-    const panelW = Math.min(w - 32, 640);
-    const centerY = shortMobile ? h * 0.23 : h * 0.27;
+    const panelW = Math.min(w - 32, 650);
+    const centerY = shortMobile ? h * 0.23 : h * 0.265;
+    const panelH = shortMobile ? 84 : compact ? 106 : 132;
 
     const frame = this.add
-      .rectangle(w / 2, centerY, panelW, shortMobile ? 82 : compact ? 104 : 128, theme.hudBg, 0.88)
+      .rectangle(w / 2, centerY, panelW, panelH, theme.hudBg, 0.9)
       .setStrokeStyle(3, theme.accent);
     this.uiLayer.add(frame);
 
+    const emblemScale = shortMobile ? 0.26 : compact ? 0.3 : 0.42;
+    const titleFontSize = shortMobile ? '24px' : compact ? '26px' : '44px';
+    const titleY = centerY - (shortMobile ? 12 : compact ? 16 : 20);
+
+    const emblemImg = this.add
+      .image(0, titleY, 'strikeforce_emblem')
+      .setOrigin(0.5)
+      .setScale(emblemScale);
+
     const titleTxt = this.add
-      .text(w / 2, centerY - (shortMobile ? 12 : compact ? 16 : 22), 'NEON VANGUARD', {
+      .text(0, titleY, 'STRIKEFORCE', {
         fontFamily: 'Silkscreen, monospace',
-        fontSize: shortMobile ? '26px' : compact ? '28px' : '46px',
+        fontSize: titleFontSize,
         fontStyle: 'bold',
         color: '#e0f2fe',
         stroke: theme.accentHex,
-        strokeThickness: 5,
+        strokeThickness: shortMobile || compact ? 4 : 5,
       })
       .setOrigin(0.5);
-    this.uiLayer.add(titleTxt);
+
+    const gap = shortMobile || compact ? 10 : 14;
+    const totalRowW = emblemImg.displayWidth + gap + titleTxt.width;
+    const rowLeft = w / 2 - totalRowW / 2;
+    emblemImg.setX(rowLeft + emblemImg.displayWidth / 2);
+    titleTxt.setX(rowLeft + emblemImg.displayWidth + gap + titleTxt.width / 2);
+
+    this.uiLayer.add([emblemImg, titleTxt]);
 
     const subTxt = this.add
-      .text(w / 2, centerY + (shortMobile ? 18 : compact ? 22 : 28), '8-SECTOR ASSAULT // DEFEAT THE IRON SYNDICATE', {
+      .text(w / 2, centerY + (shortMobile ? 20 : compact ? 24 : 32), '8-SECTOR ASSAULT // DEFEAT THE IRON SYNDICATE', {
         fontFamily: 'Silkscreen, monospace',
         fontSize: shortMobile || compact ? '10px' : '13px',
         color: theme.accentHex,
@@ -431,48 +454,62 @@ export class TitleScene extends Phaser.Scene {
     if (shortMobile && w >= 520) {
       const btnY = h * 0.63;
       const startBtn = this.makeButton(
-        w / 2 - 170,
+        w / 2 - 220,
         btnY,
-        186,
-        38,
-        'START MISSION',
+        152,
+        36,
+        'START',
         0x0284c7,
         '#ffffff',
         () => this.launchStage(1),
-        '13px',
+        '12px',
       );
       startBtn.bg.setStrokeStyle(2, theme.accent);
       this.uiLayer.add(startBtn.container);
 
-      const selectBtn = this.makeButton(
-        w / 2 + 22,
+      const rushBtn = this.makeButton(
+        w / 2 - 64,
         btnY,
-        166,
-        38,
-        'STAGE SELECT',
+        142,
+        36,
+        'BOSS RUSH',
+        0x991b1b,
+        '#fef08a',
+        () => this.launchBossRush(),
+        '11px',
+      );
+      rushBtn.bg.setStrokeStyle(2, 0xf97316);
+      this.uiLayer.add(rushBtn.container);
+
+      const selectBtn = this.makeButton(
+        w / 2 + 86,
+        btnY,
+        136,
+        36,
+        'STAGES',
         0x1e293b,
         '#a5f3fc',
         () => this.openStageSelect(),
-        '12px',
+        '11px',
       );
       selectBtn.bg.setStrokeStyle(2, 0x38bdf8);
       this.uiLayer.add(selectBtn.container);
 
       const themeBtn = this.makeButton(
-        w / 2 + 188,
+        w / 2 + 220,
         btnY,
-        136,
-        38,
+        116,
+        36,
         'THEMES',
         theme.hudBg,
         theme.accentHex,
         () => this.openThemesModal(),
-        '12px',
+        '11px',
       );
       themeBtn.bg.setStrokeStyle(2, theme.accent);
       this.uiLayer.add(themeBtn.container);
     } else {
-      const btnY = compact ? h * 0.575 : h * 0.585;
+      const btnY = compact ? h * 0.565 : h * 0.575;
       const startBtn = this.makeButton(
         w / 2,
         btnY,
@@ -487,37 +524,54 @@ export class TitleScene extends Phaser.Scene {
       startBtn.bg.setStrokeStyle(2, theme.accent);
       this.uiLayer.add(startBtn.container);
 
-      const subBtnW = Math.min(184, Math.floor((panelW - 14) / 2));
+      const subGap = 8;
+      const subBtnW = Math.min(162, Math.floor((panelW - subGap * 2) / 3));
+      const subRowY = btnY + 50;
+
+      const rushBtn = this.makeButton(
+        w / 2 - subBtnW - subGap,
+        subRowY,
+        subBtnW,
+        38,
+        'BOSS RUSH',
+        0x991b1b,
+        '#fef08a',
+        () => this.launchBossRush(),
+        compact ? '11px' : '12px',
+      );
+      rushBtn.bg.setStrokeStyle(2, 0xf97316);
+      this.uiLayer.add(rushBtn.container);
+
       const selectBtn = this.makeButton(
-        w / 2 - subBtnW / 2 - 6,
-        btnY + 52,
+        w / 2,
+        subRowY,
         subBtnW,
         38,
         'STAGES (1-8)',
         0x1e293b,
         '#a5f3fc',
         () => this.openStageSelect(),
-        compact ? '12px' : '13px',
+        compact ? '11px' : '12px',
       );
       selectBtn.bg.setStrokeStyle(2, 0x38bdf8);
       this.uiLayer.add(selectBtn.container);
 
       const themeBtn = this.makeButton(
-        w / 2 + subBtnW / 2 + 6,
-        btnY + 52,
+        w / 2 + subBtnW + subGap,
+        subRowY,
         subBtnW,
         38,
         'THEMES',
         theme.hudBg,
         theme.accentHex,
         () => this.openThemesModal(),
-        compact ? '12px' : '13px',
+        compact ? '11px' : '12px',
       );
       themeBtn.bg.setStrokeStyle(2, theme.accent);
       this.uiLayer.add(themeBtn.container);
 
       const themeHint = this.add
-        .text(w / 2, btnY + 94, `ACTIVE THEME: ${theme.name} // ${theme.gearSummary}`, {
+        .text(w / 2, subRowY + 42, `ACTIVE THEME: ${theme.name} // ${theme.gearSummary}`, {
           fontFamily: 'Silkscreen, monospace',
           fontSize: compact ? '9px' : '10px',
           color: theme.accentHex,
@@ -533,8 +587,8 @@ export class TitleScene extends Phaser.Scene {
         w / 2,
         h - (shortMobile ? 62 : 70),
         compact || shortMobile
-          ? 'ARROWS: AIM • SPACE/Z: JUMP • C/K: SLIDE • J/X: FIRE'
-          : 'WASD/ARROWS/PAD: MOVE & AIM • SPACE/A: JUMP • C/K/Y: SLIDE • J/X/CLICK: FIRE • SHIFT/L2: LOCK',
+          ? 'ARROWS: AIM • SPACE: JUMP • C/K: SLIDE • B/Q: BOMB • J/X: FIRE'
+          : 'WASD/ARROWS: MOVE & AIM • SPACE/A: JUMP • C/K/Y: SLIDE • B/Q/L1: BOMB • J/X/CLICK: FIRE',
         {
           fontFamily: 'Silkscreen, monospace',
           fontSize: compact || shortMobile ? '10px' : '11px',
@@ -735,7 +789,29 @@ export class TitleScene extends Phaser.Scene {
       score: 0,
       lives: DIFFICULTY_MODES[mode].lives,
       weapon: 'pulse',
+      weaponLevel: 1,
+      bombs: 1,
       shield: false,
+      bossRush: false,
+    });
+  }
+
+  public launchBossRush(): void {
+    if (this.starting) return;
+    this.starting = true;
+    soundManager.unlock();
+    soundManager.uiClick();
+    const mode = this.selectedMode;
+    this.scene.start('GameScene', {
+      stageId: 1,
+      difficulty: mode,
+      score: 0,
+      lives: DIFFICULTY_MODES[mode].lives,
+      weapon: 'pulse',
+      weaponLevel: 1,
+      bombs: 2,
+      shield: false,
+      bossRush: true,
     });
   }
 

@@ -1,5 +1,6 @@
 import Phaser from 'phaser';
 import { BootScene, sharedProgress } from './scenes/BootScene';
+import { SplashScene } from './scenes/SplashScene';
 import { TitleScene } from './scenes/TitleScene';
 import { GameScene } from './scenes/GameScene';
 import { DIFFICULTY_MODES, DifficultyMode, GameHandle, ThemeId } from './types';
@@ -73,7 +74,7 @@ function createGame(): void {
         enableTileSpriteHardwareRepeat(game);
       },
     },
-    scene: [BootScene, TitleScene, GameScene],
+    scene: [BootScene, SplashScene, TitleScene, GameScene],
   };
 
   const phaserGame = new Phaser.Game(config);
@@ -82,7 +83,7 @@ function createGame(): void {
 
   const handle: GameHandle = {
     state: {
-      screen: 'title',
+      screen: 'splash',
       difficulty: 'normal',
       theme: 'neon_cyber',
       stage: 1,
@@ -91,6 +92,12 @@ function createGame(): void {
       highScore: 0,
       lives: DIFFICULTY_MODES.normal.lives,
       weapon: 'pulse',
+      weaponLevel: 1,
+      bombs: 1,
+      maxBombs: 5,
+      onHoverbike: false,
+      bossRush: false,
+      miniBossActive: false,
       shield: false,
       bossActive: false,
       bossName: '',
@@ -131,6 +138,7 @@ function createGame(): void {
     },
     startStage(stageNum: number, difficulty: DifficultyMode = 'normal') {
       const clamped = Math.min(8, Math.max(1, Math.floor(stageNum)));
+      phaserGame.scene.stop('SplashScene');
       phaserGame.scene.stop('TitleScene');
       phaserGame.scene.start('GameScene', {
         stageId: clamped,
@@ -138,7 +146,25 @@ function createGame(): void {
         score: 0,
         lives: DIFFICULTY_MODES[difficulty].lives,
         weapon: 'pulse',
+        weaponLevel: 1,
+        bombs: 1,
         shield: false,
+        bossRush: false,
+      });
+    },
+    startBossRush(difficulty: DifficultyMode = 'normal') {
+      phaserGame.scene.stop('SplashScene');
+      phaserGame.scene.stop('TitleScene');
+      phaserGame.scene.start('GameScene', {
+        stageId: 1,
+        difficulty,
+        score: 0,
+        lives: DIFFICULTY_MODES[difficulty].lives,
+        weapon: 'pulse',
+        weaponLevel: 1,
+        bombs: 2,
+        shield: false,
+        bossRush: true,
       });
     },
     toggleRetroPad() {

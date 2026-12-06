@@ -5,6 +5,7 @@ export interface RetroPadInput {
   shoot: boolean;
   lock: boolean;
   slide: boolean;
+  bomb: boolean;
 }
 
 class RetroController {
@@ -16,12 +17,15 @@ class RetroController {
   private btnFire: HTMLButtonElement | null = null;
   private btnLock: HTMLButtonElement | null = null;
   private btnSlide: HTMLButtonElement | null = null;
+  private btnBomb: HTMLButtonElement | null = null;
 
   private dpadPointerId: number | null = null;
   private jumpPointers = new Set<number>();
   private firePointers = new Set<number>();
   private lockPointers = new Set<number>();
   private slidePointers = new Set<number>();
+  private bombPointers = new Set<number>();
+  private bombCount = 1;
 
   private mx = 0;
   private my = 0;
@@ -57,6 +61,14 @@ class RetroController {
     return this.applyVisibility();
   }
 
+  public setBombCount(count: number): void {
+    this.bombCount = Math.max(0, count);
+    if (this.btnBomb) {
+      this.btnBomb.textContent = `BOMB ${this.bombCount}`;
+      this.btnBomb.style.opacity = this.bombCount > 0 ? '1' : '0.45';
+    }
+  }
+
   private applyVisibility(): boolean {
     const active = this.isCustomActive();
     if (active) {
@@ -71,7 +83,7 @@ class RetroController {
 
   public getInput(): RetroPadInput {
     if (!this.isCustomActive()) {
-      return { mx: 0, my: 0, jump: false, shoot: false, lock: false, slide: false };
+      return { mx: 0, my: 0, jump: false, shoot: false, lock: false, slide: false, bomb: false };
     }
     return {
       mx: this.mx,
@@ -80,6 +92,7 @@ class RetroController {
       shoot: this.firePointers.size > 0,
       lock: this.lockPointers.size > 0,
       slide: this.slidePointers.size > 0,
+      bomb: this.bombPointers.size > 0,
     };
   }
 
@@ -91,6 +104,7 @@ class RetroController {
     this.firePointers.clear();
     this.lockPointers.clear();
     this.slidePointers.clear();
+    this.bombPointers.clear();
     this.updateVisuals();
   }
 
@@ -221,7 +235,7 @@ class RetroController {
           align-items: center;
           gap: 8px;
         }
-        .retro-btn-lock, .retro-btn-slide {
+        .retro-btn-lock, .retro-btn-slide, .retro-btn-bomb {
           pointer-events: auto;
           touch-action: none;
           padding: 5px 11px;
@@ -239,6 +253,11 @@ class RetroController {
           background: linear-gradient(180deg, #0f766e, #134e4a);
           color: #ccfbf1;
         }
+        .retro-btn-bomb {
+          border-color: #fbbf24;
+          background: linear-gradient(180deg, #dc2626, #7f1d1d);
+          color: #fef3c7;
+        }
         .retro-btn-lock.pressed {
           background: linear-gradient(180deg, #f59e0b, #b45309);
           border-color: #fde047;
@@ -247,6 +266,11 @@ class RetroController {
         .retro-btn-slide.pressed {
           background: linear-gradient(180deg, #22d3ee, #0284c7);
           border-color: #a5f3fc;
+          color: #ffffff;
+        }
+        .retro-btn-bomb.pressed {
+          background: linear-gradient(180deg, #f97316, #b91c1c);
+          border-color: #fef08a;
           color: #ffffff;
         }
         @media (max-width: 640px) {
@@ -261,7 +285,7 @@ class RetroController {
           .retro-dpad-cross-v { width: 34px; height: 98px; }
           .retro-btn-fire { width: 58px; height: 58px; font-size: 11px; }
           .retro-btn-jump { width: 64px; height: 64px; font-size: 11px; }
-          .retro-btn-lock, .retro-btn-slide { padding: 4px 9px; font-size: 9px; }
+          .retro-btn-lock, .retro-btn-slide, .retro-btn-bomb { padding: 4px 8px; font-size: 9px; }
         }
       `;
       document.head.appendChild(style);
@@ -356,12 +380,19 @@ class RetroController {
     dpad.addEventListener('pointercancel', endDpad);
     dpad.addEventListener('lostpointercapture', endDpad);
 
-    // Right: Retro Arcade Action Cluster (SLIDE, AIM LOCK, FIRE, JUMP)
+    // Right: Retro Arcade Action Cluster (BOMB, SLIDE, AIM LOCK, FIRE, JUMP)
     const cluster = document.createElement('div');
     cluster.className = 'retro-pad-shell retro-action-cluster';
 
     const utilRow = document.createElement('div');
     utilRow.className = 'retro-util-row';
+
+    const bombBtn = document.createElement('button');
+    bombBtn.type = 'button';
+    bombBtn.className = 'retro-btn-bomb';
+    bombBtn.textContent = `BOMB ${this.bombCount}`;
+    bombBtn.style.opacity = this.bombCount > 0 ? '1' : '0.45';
+    this.btnBomb = bombBtn;
 
     const slideBtn = document.createElement('button');
     slideBtn.type = 'button';
@@ -372,7 +403,7 @@ class RetroController {
     const lockBtn = document.createElement('button');
     lockBtn.type = 'button';
     lockBtn.className = 'retro-btn-lock';
-    lockBtn.textContent = 'AIM LOCK';
+    lockBtn.textContent = 'LOCK';
     this.btnLock = lockBtn;
 
     const btnRow = document.createElement('div');
@@ -414,12 +445,14 @@ class RetroController {
     bindHoldBtn(jumpBtn, this.jumpPointers);
     bindHoldBtn(lockBtn, this.lockPointers);
     bindHoldBtn(slideBtn, this.slidePointers);
+    bindHoldBtn(bombBtn, this.bombPointers);
 
     window.addEventListener('blur', () => this.resetInputs());
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) this.resetInputs();
     });
 
+    utilRow.appendChild(bombBtn);
     utilRow.appendChild(slideBtn);
     utilRow.appendChild(lockBtn);
     btnRow.appendChild(fireBtn);
@@ -455,6 +488,7 @@ class RetroController {
     this.btnJump?.classList.toggle('pressed', this.jumpPointers.size > 0);
     this.btnLock?.classList.toggle('pressed', this.lockPointers.size > 0);
     this.btnSlide?.classList.toggle('pressed', this.slidePointers.size > 0);
+    this.btnBomb?.classList.toggle('pressed', this.bombPointers.size > 0);
   }
 }
 

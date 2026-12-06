@@ -15,6 +15,7 @@ import { Player } from '../entities/Player';
 import { ProjectileManager, Targetable } from '../entities/ProjectileManager';
 import { EnemyManager } from '../entities/EnemyManager';
 import { BossManager } from '../entities/BossManager';
+import { MiniBossManager } from '../entities/MiniBoss';
 import { soundManager } from '../audio/SoundManager';
 import { saveProgress, setTouchControls } from '../platform';
 import { sharedProgress } from './BootScene';
@@ -30,7 +31,10 @@ interface GameInitData {
   score?: number;
   lives?: number;
   weapon?: WeaponType;
+  weaponLevel?: 1 | 2 | 3;
+  bombs?: number;
   shield?: boolean;
+  bossRush?: boolean;
 }
 
 interface MovingPlatRuntime {
@@ -85,11 +89,15 @@ export class GameScene extends Phaser.Scene {
   private nextExtraLifeScore = 1000;
   private lives = 10;
   private initWeapon: WeaponType = 'pulse';
+  private initWeaponLevel: 1 | 2 | 3 = 1;
+  private initBombs = 1;
   private initShield = false;
+  private bossRush = false;
 
   private player!: Player;
   private projectiles!: ProjectileManager;
   private enemies!: EnemyManager;
+  private miniBoss!: MiniBossManager;
   private boss!: BossManager;
 
   private farBg!: Phaser.GameObjects.TileSprite;
@@ -114,6 +122,9 @@ export class GameScene extends Phaser.Scene {
   private pulsingProps: Array<{ obj: Phaser.GameObjects.Rectangle; baseAlpha: number; speed: number; offset: number }> = [];
 
   private ambushTriggered = false;
+  private miniBossTriggered = false;
+  private hoverbikeEntered = false;
+  private hoverbikeExited = false;
   private bossTriggered = false;
   private stageCleared = false;
   private isPaused = false;
@@ -131,6 +142,7 @@ export class GameScene extends Phaser.Scene {
   private stageText!: Phaser.GameObjects.Text;
   private lifeIcon!: Phaser.GameObjects.Image;
   private livesCountText!: Phaser.GameObjects.Text;
+  private bombsText!: Phaser.GameObjects.Text;
   private modeBadge!: Phaser.GameObjects.Text;
   private shieldBadge!: Phaser.GameObjects.Text;
   private weaponBadgeBg!: Phaser.GameObjects.Rectangle;
@@ -168,9 +180,15 @@ export class GameScene extends Phaser.Scene {
     this.lives = data?.lives ?? DIFFICULTY_MODES[this.difficulty].lives;
     this.nextExtraLifeScore = Math.floor(this.score / 1000 + 1) * 1000;
     this.initWeapon = data?.weapon ?? 'pulse';
+    this.initWeaponLevel = data?.weaponLevel ?? 1;
+    this.bossRush = Boolean(data?.bossRush);
+    this.initBombs = data?.bombs ?? (this.bossRush ? 2 : 1);
     this.initShield = data?.shield ?? false;
 
     this.ambushTriggered = false;
+    this.miniBossTriggered = false;
+    this.hoverbikeEntered = false;
+    this.hoverbikeExited = false;
     this.bossTriggered = false;
     this.stageCleared = false;
     this.isPaused = false;
@@ -253,14 +271,42 @@ export class GameScene extends Phaser.Scene {
 
     // Entities
     this.projectiles = new ProjectileManager(this, this.activeTheme);
-    this.player = new Player(this, 100, 396, this.projectiles, this.activeTheme);
+    const spawnX = this.bossRush ? this.stage.arenaX + 96 : 100;
+    this.player = new Player(this, spawnX, 396, this.projectiles, this.activeTheme);
     this.player.weapon = this.initWeapon;
+    this.player.weaponLevel = this.initWeaponLevel;
+    this.player.bombs = Phaser.Math.Clamp(this.initBombs, 0, this.player.maxBombs);
     this.player.hasShield = this.initShield;
     this.player.grantInvuln(1500);
+    retroController.setBombCount(this.player.bombs);
 
     this.enemies = new EnemyManager(this, this.projectiles);
-    this.enemies.loadStageSpawns(this.stage.enemies, this.stage.supplyPods ?? []);
+    if (this.bossRush) {
+      this.enemies.loadStageSpawns([], []);
+    } else {
+      this.enemies.loadStageSpawns(this.stage.enemies, this.stage.supplyPods ?? []);
+      // Strictly ONE bomb pickup per stage
+      if (this.stage.bombPickup) {
+        const bp = this.stage.bombPickup;
+        const pu = this.enemies.powerups.create(bp.x, bp.y, 'powerup_M') as Phaser.Physics.Arcade.Sprite;
+        pu.setDepth(16);
+        const body = pu.body as Phaser.Physics.Arcade.Body;
+        body.setAllowGravity(false);
+        body.setImmovable(true);
+        body.setSize(28, 28, true);
+        pu.setData('code', 'M' as PowerUpCode);
+        this.tweens.add({
+          targets: pu,
+          y: bp.y - 6,
+          duration: 650,
+          yoyo: true,
+          repeat: -1,
+          ease: 'Sine.easeInOut',
+        });
+      }
+    }
 
+    this.miniBoss = new MiniBossManager(this, this.projectiles);
     this.boss = new BossManager(this, this.projectiles);
 
     // Collisions
@@ -318,6 +364,16 @@ export class GameScene extends Phaser.Scene {
     );
     this.physics.add.collider(this.enemies.powerups, this.oneWayPlatforms);
 
+    // Bomb detonation collisions (terrain, enemies, mini-boss, stage boss)
+    const onBombImpact = (bombObj: unknown) => {
+      this.detonateBomb(bombObj as Phaser.Physics.Arcade.Sprite);
+    };
+    this.physics.add.collider(this.projectiles.playerBombs, this.solidPlatforms, onBombImpact);
+    this.physics.add.collider(this.projectiles.playerBombs, this.bridgePlatforms, onBombImpact);
+    this.physics.add.overlap(this.projectiles.playerBombs, this.enemies.enemies, onBombImpact);
+    this.physics.add.overlap(this.projectiles.playerBombs, this.miniBoss.hitGroup, onBombImpact);
+    this.physics.add.overlap(this.projectiles.playerBombs, this.boss.hitGroup, onBombImpact);
+
     // Combat overlaps
     this.physics.add.overlap(this.projectiles.playerBullets, this.enemies.enemies, (bulletObj, enemyObj) =>
       this.onBulletHitEnemy(bulletObj as Phaser.Physics.Arcade.Sprite, enemyObj as Phaser.Physics.Arcade.Sprite),
@@ -332,6 +388,9 @@ export class GameScene extends Phaser.Scene {
       this.addScore(100);
       this.spawnFloatingText(px, py - 18, '+100', '#fef08a');
     });
+    this.physics.add.overlap(this.projectiles.playerBullets, this.miniBoss.hitGroup, (bulletObj) =>
+      this.onBulletHitMiniBoss(bulletObj as Phaser.Physics.Arcade.Sprite),
+    );
     this.physics.add.overlap(this.projectiles.playerBullets, this.boss.hitGroup, (bulletObj, partObj) =>
       this.onBulletHitBoss(bulletObj as Phaser.Physics.Arcade.Sprite, partObj as Phaser.Physics.Arcade.Sprite),
     );
@@ -349,6 +408,17 @@ export class GameScene extends Phaser.Scene {
       if (this.player.isInvulnerable() || this.stageCleared || this.isGameOver) return;
       this.damagePlayer();
     });
+    this.physics.add.overlap(this.player.sprite, this.miniBoss.hitGroup, () => {
+      if (
+        this.player.isInvulnerable() ||
+        this.stageCleared ||
+        this.isGameOver ||
+        !this.miniBoss.active ||
+        this.miniBoss.defeated
+      )
+        return;
+      this.damagePlayer();
+    });
     this.physics.add.overlap(this.player.sprite, this.boss.hitGroup, () => {
       if (
         this.player.isInvulnerable() ||
@@ -364,7 +434,12 @@ export class GameScene extends Phaser.Scene {
     // Camera & HUD
     this.hudRoot = this.add.container(0, 0).setDepth(50);
     this.updateCameraZoomAndLayout();
-    this.showBanner(`STAGE ${this.stage.id}: ${this.stage.name}`, this.stage.subtitle, this.stage.palette.accentHex, 2400);
+    if (this.bossRush) {
+      this.triggerBossEncounter();
+      this.showBanner(`BOSS RUSH ${this.stage.id}/8`, this.stage.bossName, '#facc15', 2200);
+    } else {
+      this.showBanner(`STAGE ${this.stage.id}: ${this.stage.name}`, this.stage.subtitle, this.stage.palette.accentHex, 2400);
+    }
 
     const escKey = this.input.keyboard?.addKey(Phaser.Input.Keyboard.KeyCodes.ESC);
     escKey?.on('down', () => {
@@ -448,7 +523,11 @@ export class GameScene extends Phaser.Scene {
         const body = segSprite.body as Phaser.Physics.Arcade.Body;
         body.setAllowGravity(false);
         body.setImmovable(true);
-        body.setSize(segW, 16, true);
+        // bridgeKey is 64x16; setSize takes unscaled source pixels (Phaser multiplies by scaleX/scaleY)
+        body.setSize(64, 16, true);
+        body.checkCollision.down = false;
+        body.checkCollision.left = false;
+        body.checkCollision.right = false;
 
         const segRt: BridgeSegmentRuntime = {
           index: i,
@@ -496,7 +575,11 @@ export class GameScene extends Phaser.Scene {
         const body = plat.body as Phaser.Physics.Arcade.Body;
         body.setAllowGravity(false);
         body.setImmovable(true);
-        body.setSize(tiles * 32, 16, true);
+        // platKey is 32x16; setSize takes unscaled source pixels so scaled body matches displaySize exactly
+        body.setSize(32, 16, true);
+        body.checkCollision.down = false;
+        body.checkCollision.left = false;
+        body.checkCollision.right = false;
         this.movingPlatforms.push({
           sprite: plat,
           startX: centerX,
@@ -514,6 +597,9 @@ export class GameScene extends Phaser.Scene {
           const body = plat.body as Phaser.Physics.Arcade.Body;
           body.setAllowGravity(false);
           body.setImmovable(true);
+          body.checkCollision.down = false;
+          body.checkCollision.left = false;
+          body.checkCollision.right = false;
         }
       }
 
@@ -619,10 +705,6 @@ export class GameScene extends Phaser.Scene {
             });
           }
           soundManager.explosion(false);
-          const cam = this.cameras.main;
-          if (!cam.shakeEffect.isRunning || cam.shakeEffect.intensity.x <= 0.006) {
-            cam.shake(95, 0.006);
-          }
         }
       });
     });
@@ -677,7 +759,6 @@ export class GameScene extends Phaser.Scene {
           this.enemies.spawnExplosion(lm.x, lm.y - 12, 20, 0xef4444);
           this.spawnLandmineShockwave(lm.x, lm.y - 8);
           soundManager.explosion(true);
-          this.cameras.main.shake(130, 0.005);
 
           if (
             this.player.canTakeDamage() &&
@@ -952,9 +1033,14 @@ export class GameScene extends Phaser.Scene {
 
       if (this.standingMovingPlat === mp) {
         const pBody = this.player.sprite.body as Phaser.Physics.Arcade.Body;
-        if (pBody.blocked.down || pBody.touching.down) {
-          this.player.sprite.x += sp.x - prevX;
-          this.player.sprite.y += sp.y - prevY;
+        const stillOverPlat = pBody.right > body.left - 2 && pBody.left < body.right + 2;
+        if ((pBody.blocked.down || pBody.touching.down) && pBody.velocity.y >= 0 && stillOverPlat) {
+          const moveX = sp.x - prevX;
+          const moveY = sp.y - prevY;
+          this.player.sprite.x += moveX;
+          this.player.sprite.y += moveY;
+          pBody.position.x += moveX;
+          pBody.position.y += moveY;
         }
       }
     });
@@ -1019,8 +1105,51 @@ export class GameScene extends Phaser.Scene {
       this.windNoticeText.setVisible(false);
     }
 
-    // Check Mid-Stage Squad Ambush trigger
+    // Hoverbike High-Speed Zone entry/exit (regular stages)
+    if (!this.bossRush && this.stage.hoverbikeZone) {
+      const hz = this.stage.hoverbikeZone;
+      if (!this.hoverbikeEntered && this.player.sprite.x >= hz.startX && this.player.sprite.x < hz.endX) {
+        this.hoverbikeEntered = true;
+        this.player.onHoverbike = true;
+        soundManager.hoverbikeEngage();
+        this.showBanner('HOVERBIKE ENGAGED!', 'HIGH-SPEED ASSAULT // JUMP OVER GAPS', '#22d3ee', 2000);
+      } else if (this.hoverbikeEntered && !this.hoverbikeExited && this.player.sprite.x >= hz.endX) {
+        this.hoverbikeExited = true;
+        this.player.onHoverbike = false;
+        this.showBanner('HOVERBIKE DISENGAGED', 'APPROACHING MID-SECTOR TARGET', '#fde047', 1600);
+      }
+    }
+
+    // Check Mid-Stage Mini-Boss & Squad Ambush trigger
     if (
+      !this.bossRush &&
+      this.stage.miniBoss &&
+      !this.miniBossTriggered &&
+      !this.bossTriggered &&
+      this.player.sprite.x >= this.stage.miniBoss.triggerX
+    ) {
+      this.miniBossTriggered = true;
+      this.ambushTriggered = true;
+      this.player.onHoverbike = false;
+      const mb = this.stage.miniBoss;
+      const arenaLeft = Math.max(0, mb.triggerX - 200);
+      const arenaRight = Math.min(this.stage.arenaX - 120, arenaLeft + 740);
+      const seg = this.stage.groundSegments.find((s) => mb.triggerX >= s.x && mb.triggerX <= s.x + s.w);
+      const groundY = seg ? seg.y : 396;
+      soundManager.bossWarning();
+      this.showBanner(`MINI-BOSS // ${mb.name}`, mb.subtitle, '#f97316', 2400);
+      this.miniBoss.spawn(mb, arenaLeft, arenaRight, groundY, (dx, dy) => {
+        this.enemies.spawnExplosion(dx, dy, 24, 0xf97316);
+        this.addScore(600);
+        this.spawnFloatingText(dx, dy - 20, '+600', '#facc15', '14px');
+        this.enemies.spawnPowerUp(dx, dy);
+        this.showBanner('MINI-BOSS DESTROYED!', 'ADVANCE TO SECTOR BOSS', '#4ade80', 1800);
+      });
+      if (this.stage.ambush) {
+        this.enemies.spawnAmbushWave(this.stage.ambush.spawns.slice(0, 2));
+      }
+    } else if (
+      !this.bossRush &&
       this.stage.ambush &&
       !this.ambushTriggered &&
       !this.bossTriggered &&
@@ -1034,6 +1163,7 @@ export class GameScene extends Phaser.Scene {
 
     // Check Boss Arena trigger
     if (!this.bossTriggered && this.player.sprite.x >= this.stage.arenaX + 120) {
+      this.player.onHoverbike = false;
       this.triggerBossEncounter();
     }
 
@@ -1045,9 +1175,15 @@ export class GameScene extends Phaser.Scene {
       this.camLockedRight = Math.min(this.stage.length, targetLeft + 740);
       const centerTargetX = (this.camLockedLeft + this.camLockedRight) * 0.5;
       cam.scrollX = Phaser.Math.Linear(cam.scrollX, centerTargetX - cam.width * 0.5, Math.min(1, dt * 6));
+    } else if (this.miniBoss.active && !this.miniBoss.defeated) {
+      this.camLockedLeft = this.miniBoss.arenaLeft;
+      this.camLockedRight = this.miniBoss.arenaRight;
+      const centerTargetX = (this.camLockedLeft + this.camLockedRight) * 0.5;
+      cam.scrollX = Phaser.Math.Linear(cam.scrollX, centerTargetX - cam.width * 0.5, Math.min(1, dt * 6));
     } else {
+      this.camLockedLeft = 0;
       const desiredScrollX = Phaser.Math.Clamp(
-        this.player.sprite.x - cam.width * 0.5 + 80,
+        this.player.sprite.x - cam.width * 0.5 + (this.player.onHoverbike ? 130 : 80),
         this.camLockedLeft - (cam.width - visW) * 0.5,
         this.stage.length - visW - (cam.width - visW) * 0.5,
       );
@@ -1073,8 +1209,9 @@ export class GameScene extends Phaser.Scene {
     });
 
     // Update Player
-    const minPlayX = this.bossTriggered ? this.camLockedLeft : 0;
-    const maxPlayX = this.bossTriggered ? this.camLockedRight : this.stage.length;
+    const arenaLocked = this.bossTriggered || (this.miniBoss.active && !this.miniBoss.defeated);
+    const minPlayX = arenaLocked ? this.camLockedLeft : 0;
+    const maxPlayX = arenaLocked ? this.camLockedRight : this.stage.length;
     this.player.update(dt, this.stage.frictionMultiplier, windPush, minPlayX, maxPlayX);
 
     // Pitfall check (still kills hero even during 5s blinking invulnerability)
@@ -1082,8 +1219,9 @@ export class GameScene extends Phaser.Scene {
       this.damagePlayer(true);
     }
 
-    // Update Enemies & Boss
+    // Update Enemies, Mini-Boss & Boss
     this.enemies.update(dt, camLeftWorld, camRightWorld, this.player.sprite.x, this.player.sprite.y, this.boss.active);
+    this.miniBoss.update(dt, this.player.sprite.x, this.player.sprite.y);
     this.boss.update(dt, this.player.sprite.x, this.player.sprite.y);
     if (
       this.boss.active &&
@@ -1096,9 +1234,13 @@ export class GameScene extends Phaser.Scene {
       this.damagePlayer();
     }
 
-    // Update Projectiles
-    const targets: Targetable[] = [...this.enemies.getTargets(), ...this.boss.getTargets()];
-    this.projectiles.update(dt, camLeftWorld, camRightWorld, targets);
+    // Update Projectiles & Bombs
+    const targets: Targetable[] = [
+      ...this.enemies.getTargets(),
+      ...this.miniBoss.getTargets(),
+      ...this.boss.getTargets(),
+    ];
+    this.projectiles.update(dt, camLeftWorld, camRightWorld, targets, (bomb) => this.detonateBomb(bomb));
 
     this.refreshHUD();
     this.syncWindowState();
@@ -1108,7 +1250,9 @@ export class GameScene extends Phaser.Scene {
     this.bossTriggered = true;
     soundManager.bossWarning();
     soundManager.playBgm('boss');
-    this.showBanner('WARNING // BOSS DETECTED', this.stage.bossName, '#ef4444', 2400);
+    if (!this.bossRush) {
+      this.showBanner('WARNING // BOSS DETECTED', this.stage.bossName, '#ef4444', 2400);
+    }
 
     const arenaLeft = this.stage.arenaX;
     const arenaRight = Math.min(this.stage.length, arenaLeft + 740);
@@ -1136,6 +1280,20 @@ export class GameScene extends Phaser.Scene {
     }
   }
 
+  private onBulletHitMiniBoss(bullet: Phaser.Physics.Arcade.Sprite): void {
+    if (!bullet.active || !this.miniBoss.active || this.miniBoss.defeated) return;
+    if (!this.projectiles.canLaserHit(bullet, this.miniBoss)) return;
+    const dmg = (bullet.getData('damage') as number) || 1;
+    const col = (bullet.getData('color') as number) || 0x38bdf8;
+    const hx = bullet.x;
+    const hy = bullet.y;
+    if (!bullet.getData('piercing')) {
+      bullet.destroy();
+    }
+    this.projectiles.spawnHitSparks(hx, hy, col, 7, dmg >= 2);
+    this.miniBoss.damage(dmg);
+  }
+
   private onBulletHitBoss(bullet: Phaser.Physics.Arcade.Sprite, part: Phaser.Physics.Arcade.Sprite): void {
     if (!bullet.active || !part.active) return;
     if (!this.projectiles.canLaserHit(bullet, part)) return;
@@ -1158,16 +1316,90 @@ export class GameScene extends Phaser.Scene {
     }
   }
 
+  private detonateBomb(bomb: Phaser.Physics.Arcade.Sprite): void {
+    if (!bomb || !bomb.active) return;
+    const bx = bomb.x;
+    const by = bomb.y;
+    bomb.destroy();
+
+    const blastRadius = 195;
+    const blastDamage = 14; // Heavy impact equivalent to ~10-15 bullets
+    this.projectiles.spawnBombBlastVisual(bx, by, blastRadius);
+    this.projectiles.clearEnemyBulletsInRadius(bx, by, blastRadius);
+    soundManager.bombDetonate();
+
+    // Damage all regular enemies within blast radius
+    const enemies = [...this.enemies.enemies.getChildren()] as Phaser.Physics.Arcade.Sprite[];
+    enemies.forEach((e) => {
+      if (!e.active) return;
+      const dist = Phaser.Math.Distance.Between(bx, by, e.x, e.y - e.displayHeight * 0.4);
+      if (dist <= blastRadius + 24) {
+        const ex = e.x;
+        const ey = e.y - e.displayHeight * 0.5;
+        const res = this.enemies.damageEnemy(e, blastDamage);
+        if (res.killed) {
+          this.spawnFloatingText(ex, ey - 10, `+${res.score}`, '#fef08a');
+          this.addScore(res.score);
+        }
+      }
+    });
+
+    // Damage mini-boss if within blast radius
+    if (this.miniBoss.active && !this.miniBoss.defeated) {
+      const mbTargets = this.miniBoss.getTargets();
+      if (mbTargets.length > 0) {
+        const mt = mbTargets[0];
+        if (Phaser.Math.Distance.Between(bx, by, mt.x, mt.y) <= blastRadius + 55) {
+          this.miniBoss.damage(blastDamage);
+          this.spawnFloatingText(mt.x, mt.y - 30, `-${blastDamage} BOMB!`, '#fde047', '13px');
+        }
+      }
+    }
+
+    // Damage stage boss (once per detonation so multi-part bosses don't get double-hit unfairly)
+    if (this.boss.active && !this.boss.defeated) {
+      const parts = [...this.boss.hitGroup.getChildren()] as Phaser.Physics.Arcade.Sprite[];
+      let bestPart: Phaser.Physics.Arcade.Sprite | null = null;
+      let bestDist = Infinity;
+      parts.forEach((part) => {
+        if (!part.active || !part.getData('damageable')) return;
+        const d = Phaser.Math.Distance.Between(bx, by, part.x, part.y);
+        if (d <= blastRadius + 75 && d < bestDist) {
+          bestDist = d;
+          bestPart = part;
+        }
+      });
+      if (bestPart) {
+        const bp = bestPart as Phaser.Physics.Arcade.Sprite;
+        this.boss.damagePart(bp, blastDamage);
+        this.spawnFloatingText(bp.x, bp.y - 36, `-${blastDamage} BOMB!`, '#fde047', '13px');
+      }
+    }
+  }
+
   private onCollectPowerUp(pu: Phaser.Physics.Arcade.Sprite): void {
     const code = pu.getData('code') as PowerUpCode;
     const px = pu.x;
     const py = pu.y;
     pu.destroy();
-    soundManager.powerup();
     this.spawnFloatingText(px, py - 14, '+200', '#38bdf8');
     this.addScore(200);
 
+    if (code === 'M') {
+      soundManager.weaponUpgrade();
+      if (this.player.bombs < this.player.maxBombs) {
+        this.player.bombs += 1;
+        retroController.setBombCount(this.player.bombs);
+        this.showBanner('MEGA-BOMB ACQUIRED!', `STOCK: ${this.player.bombs}/${this.player.maxBombs} (PRESS B / Q)`, '#f97316', 1400);
+      } else {
+        this.addScore(350);
+        this.showBanner('BOMBS MAXED (5/5)', '+350 BONUS SCORE', '#facc15', 1200);
+      }
+      return;
+    }
+
     if (code === 'B') {
+      soundManager.powerup();
       if (this.player.hasShield) {
         this.addScore(300);
       }
@@ -1176,16 +1408,32 @@ export class GameScene extends Phaser.Scene {
       return;
     }
 
-    const map: Record<Exclude<PowerUpCode, 'B'>, WeaponType> = {
+    const map: Record<Exclude<PowerUpCode, 'B' | 'M'>, WeaponType> = {
       R: 'rapid',
       S: 'spread',
       L: 'laser',
       H: 'homing',
     };
     const nextWeapon = map[code];
-    this.player.weapon = nextWeapon;
     const meta = WEAPONS[nextWeapon];
-    this.showBanner(`WEAPON: ${meta.label}`, 'SYSTEM UPGRADED', meta.hex, 1100);
+
+    if (this.player.weapon === nextWeapon) {
+      if (this.player.weaponLevel < 3) {
+        this.player.weaponLevel = (this.player.weaponLevel + 1) as 1 | 2 | 3;
+        soundManager.weaponUpgrade();
+        const sub = this.player.weaponLevel === 3 ? 'LEVEL 3 // MAX OVERDRIVE!' : 'LEVEL 2 // ENHANCED FIREPOWER';
+        this.showBanner(`${meta.label} UPGRADED!`, sub, '#facc15', 1300);
+      } else {
+        soundManager.powerup();
+        this.addScore(350);
+        this.showBanner(`${meta.label} MAX LV.3`, '+350 OVERCHARGE BONUS', '#facc15', 1100);
+      }
+    } else {
+      soundManager.powerup();
+      this.player.weapon = nextWeapon;
+      this.player.weaponLevel = 1;
+      this.showBanner(`WEAPON: ${meta.label}`, 'SYSTEM UPGRADED (LV.1)', meta.hex, 1100);
+    }
   }
 
   private findSafeGroundSpot(): { x: number; y: number } {
@@ -1193,11 +1441,12 @@ export class GameScene extends Phaser.Scene {
     const visW = cam.width / this.camZoom;
     const camLeftWorld = cam.scrollX + (cam.width - visW) * 0.5;
     const camRightWorld = camLeftWorld + visW;
-    let minPlayX = Math.max(this.bossTriggered ? this.camLockedLeft : 0, camLeftWorld + 36);
-    let maxPlayX = Math.min(this.bossTriggered ? this.camLockedRight : this.stage.length, camRightWorld - 36);
+    const arenaLocked = this.bossTriggered || (this.miniBoss.active && !this.miniBoss.defeated);
+    let minPlayX = Math.max(arenaLocked ? this.camLockedLeft : 0, camLeftWorld + 36);
+    let maxPlayX = Math.min(arenaLocked ? this.camLockedRight : this.stage.length, camRightWorld - 36);
     if (minPlayX > maxPlayX) {
-      minPlayX = this.bossTriggered ? this.camLockedLeft : 0;
-      maxPlayX = this.bossTriggered ? this.camLockedRight : this.stage.length;
+      minPlayX = arenaLocked ? this.camLockedLeft : 0;
+      maxPlayX = arenaLocked ? this.camLockedRight : this.stage.length;
     }
     const preferredX = this.player.getSafeX(minPlayX, maxPlayX);
 
@@ -1239,13 +1488,11 @@ export class GameScene extends Phaser.Scene {
       this.player.grantInvuln(5000);
       this.player.playHitFeedback(true);
       soundManager.shieldHit();
-      this.cameras.main.shake(85, 0.0032);
       return;
     }
 
     this.player.playHitFeedback(false);
     soundManager.playerHit();
-    this.cameras.main.shake(120, 0.0045);
     this.lives = Math.max(0, this.lives - 1);
     this.triggerLifeLostFeedback();
 
@@ -1255,8 +1502,9 @@ export class GameScene extends Phaser.Scene {
       return;
     }
 
-    if (!pitfall && this.player.weapon !== 'pulse') {
+    if (!pitfall && (this.player.weapon !== 'pulse' || this.player.weaponLevel > 1)) {
       this.player.weapon = 'pulse';
+      this.player.weaponLevel = 1;
     }
     this.resetBridges();
 
@@ -1312,13 +1560,26 @@ export class GameScene extends Phaser.Scene {
     const stageBonus = 1000 + this.stageId * 500;
     this.addScore(stageBonus);
 
-    if (!sharedProgress.clearedStages.includes(this.stageId)) {
+    if (!this.bossRush && !sharedProgress.clearedStages.includes(this.stageId)) {
       sharedProgress.clearedStages.push(this.stageId);
     }
     sharedProgress.highScore = Math.max(sharedProgress.highScore, this.score);
     saveProgress(sharedProgress).catch(() => {});
 
-    this.showBanner(`STAGE ${this.stageId} CLEAR!`, `BOSS BONUS +${stageBonus}`, '#facc15', 2200);
+    const nextBombs =
+      this.bossRush && this.stageId % 2 === 0
+        ? Math.min(this.player.maxBombs, this.player.bombs + 1)
+        : this.player.bombs;
+
+    if (this.bossRush) {
+      const sub =
+        this.stageId < STAGES.length
+          ? `NEXT BOSS INBOUND (+${stageBonus})`
+          : `ALL 8 BOSSES DEFEATED! (+${stageBonus})`;
+      this.showBanner(`BOSS ${this.stageId}/8 DEFEATED!`, sub, '#facc15', 2200);
+    } else {
+      this.showBanner(`STAGE ${this.stageId} CLEAR!`, `BOSS BONUS +${stageBonus}`, '#facc15', 2200);
+    }
 
     this.time.delayedCall(2400, () => {
       if (!this.sys.isActive()) return;
@@ -1329,7 +1590,10 @@ export class GameScene extends Phaser.Scene {
           score: this.score,
           lives: this.lives,
           weapon: this.player.weapon,
+          weaponLevel: this.player.weaponLevel,
+          bombs: nextBombs,
           shield: this.player.hasShield,
+          bossRush: this.bossRush,
         });
       } else {
         this.triggerVictory();
@@ -1389,7 +1653,7 @@ export class GameScene extends Phaser.Scene {
       });
     }
     if (!this.stageCleared) {
-      this.showBanner('1-UP // EXTRA LIFE!', `+${gainedLives} VANGUARD UNIT`, '#4ade80', 1200);
+      this.showBanner('1-UP // EXTRA LIFE!', `+${gainedLives} STRIKEFORCE UNIT`, '#4ade80', 1200);
     }
   }
 
@@ -1498,27 +1762,44 @@ export class GameScene extends Phaser.Scene {
       })
       .setOrigin(1, 0);
 
-    this.stageText = this.add.text(pad + 10, pad + (compact ? 25 : 29), `STG ${this.stageId}/8 ${this.stage.name}`, {
+    const stageLabel = this.bossRush
+      ? `BOSS RUSH ${this.stageId}/8`
+      : `STG ${this.stageId}/8 ${this.stage.name}`;
+    this.stageText = this.add.text(pad + 10, pad + (compact ? 25 : 29), stageLabel, {
       fontFamily: 'Silkscreen, monospace',
       fontSize: narrow ? '8px' : compact ? '9px' : '11px',
-      color: tp.accentHex,
+      color: this.bossRush ? '#facc15' : tp.accentHex,
     });
     this.hudRoot.add([leftPlate, this.scoreText, this.modeBadge, this.stageText]);
 
     const lifeY = pad + (compact ? 51 : 57);
     this.lifeIconBaseScale = narrow ? 0.62 : compact ? 0.68 : 0.76;
-    this.lifeIcon = this.add.image(pad + 19, lifeY, `vanguard_helmet${theme.heroSuffix}`).setScale(this.lifeIconBaseScale);
+    this.lifeIcon = this.add.image(pad + 19, lifeY, `strikeforce_helmet${theme.heroSuffix}`).setScale(this.lifeIconBaseScale);
     this.livesCountText = this.add
       .text(pad + 34, lifeY, `LIVES: ${String(this.lives).padStart(2, '0')}`, {
         fontFamily: 'Silkscreen, monospace',
-        fontSize: narrow ? '11px' : compact ? '12px' : '14px',
+        fontSize: narrow ? '10px' : compact ? '11px' : '13px',
         fontStyle: 'bold',
         color: this.getLivesRestColor(),
       })
       .setOrigin(0, 0.5);
 
+    this.bombsText = this.add
+      .text(
+        pad + (narrow ? 106 : compact ? 126 : 148),
+        lifeY,
+        `BOMB:${this.player?.bombs ?? this.initBombs}/5`,
+        {
+          fontFamily: 'Silkscreen, monospace',
+          fontSize: narrow ? '9px' : compact ? '10px' : '12px',
+          fontStyle: 'bold',
+          color: '#fb923c',
+        },
+      )
+      .setOrigin(0, 0.5);
+
     this.shieldBadge = this.add
-      .text(pad + leftPlateW - 10, lifeY, '[SHIELD]', {
+      .text(pad + leftPlateW - 10, lifeY, '[SHD]', {
         fontFamily: 'Silkscreen, monospace',
         fontSize: narrow ? '8px' : compact ? '9px' : '10px',
         fontStyle: 'bold',
@@ -1526,23 +1807,24 @@ export class GameScene extends Phaser.Scene {
       })
       .setOrigin(1, 0.5)
       .setVisible(this.player?.hasShield ?? false);
-    this.hudRoot.add([this.lifeIcon, this.livesCountText, this.shieldBadge]);
+    this.hudRoot.add([this.lifeIcon, this.livesCountText, this.bombsText, this.shieldBadge]);
 
-    // Top-right plate: Active Weapon + SFX + PAD + PAUSE
+    // Top-right plate: Active Weapon + Level + SFX + PAD + PAUSE
     const rightX = w - pad - rightPlateW;
     const rightPlate = this.add
       .rectangle(rightX, pad, rightPlateW, leftPlateH, theme.hudBg, 0.86)
       .setOrigin(0, 0)
       .setStrokeStyle(2, theme.hudBorder);
     const meta = WEAPONS[this.player?.weapon ?? 'pulse'];
+    const wLv = this.player?.weaponLevel ?? 1;
     this.weaponBadgeBg = this.add
       .rectangle(rightX + 10, pad + 8, rightPlateW - 20, 26, meta.color, 0.22)
       .setOrigin(0, 0)
       .setStrokeStyle(1, meta.color);
     this.weaponBadgeText = this.add
-      .text(rightX + rightPlateW / 2, pad + 21, `[${meta.code}] ${meta.label}`, {
+      .text(rightX + rightPlateW / 2, pad + 21, `[${meta.code}] ${meta.label} LV.${wLv}`, {
         fontFamily: 'Silkscreen, monospace',
-        fontSize: narrow ? '10px' : compact ? '11px' : '13px',
+        fontSize: narrow ? '9px' : compact ? '10px' : '12px',
         fontStyle: 'bold',
         color: meta.hex,
       })
@@ -1588,10 +1870,12 @@ export class GameScene extends Phaser.Scene {
       }
     });
 
-    // Top-center Boss HP Bar
+    // Top-center Boss / Mini-Boss HP Bar
     this.bossBarWidth = compact ? Math.min(w - 40, 260) : Math.min(320, w - leftPlateW - rightPlateW - 72);
     const bossBarY = compact ? pad + 82 : pad + 18;
-    this.bossBarGroup = this.add.container(w / 2, bossBarY).setVisible(this.boss?.active && !this.boss?.defeated);
+    this.bossBarGroup = this.add
+      .container(w / 2, bossBarY)
+      .setVisible((this.boss?.active && !this.boss?.defeated) || (this.miniBoss?.active && !this.miniBoss?.defeated));
     const barBg = this.add.rectangle(0, 18, this.bossBarWidth + 8, 16, 0x090d16, 0.9).setStrokeStyle(2, 0xef4444);
     this.bossBarFill = this.add
       .rectangle(-this.bossBarWidth / 2, 18, this.bossBarWidth, 10, 0xef4444)
@@ -1655,11 +1939,17 @@ export class GameScene extends Phaser.Scene {
     if (!this.livesTweenActive) {
       this.livesCountText.setColor(this.getLivesRestColor());
     }
+    if (this.bombsText) {
+      this.bombsText.setText(`BOMB:${this.player.bombs}/5`);
+      this.bombsText.setColor(this.player.bombs > 0 ? '#fb923c' : '#64748b');
+    }
     this.shieldBadge.setVisible(this.player.hasShield);
 
     const meta = WEAPONS[this.player.weapon];
-    this.weaponBadgeBg.setFillStyle(meta.color, 0.22).setStrokeStyle(1, meta.color);
-    this.weaponBadgeText.setText(`[${meta.code}] ${meta.label}`).setColor(meta.hex);
+    const lv = this.player.weaponLevel;
+    const lvColor = lv === 3 ? '#facc15' : meta.hex;
+    this.weaponBadgeBg.setFillStyle(meta.color, lv === 3 ? 0.34 : 0.22).setStrokeStyle(lv === 3 ? 2 : 1, lv === 3 ? 0xfacc15 : meta.color);
+    this.weaponBadgeText.setText(`[${meta.code}] ${meta.label} LV.${lv}`).setColor(lvColor);
 
     if (this.boss.active && !this.boss.defeated) {
       this.bossBarGroup.setVisible(true);
@@ -1672,6 +1962,12 @@ export class GameScene extends Phaser.Scene {
         this.bossNameText.setText(this.stage.bossName).setColor('#fca5a5');
         this.bossBarFill.setFillStyle(0xef4444);
       }
+    } else if (this.miniBoss.active && !this.miniBoss.defeated) {
+      this.bossBarGroup.setVisible(true);
+      const ratio = Phaser.Math.Clamp(this.miniBoss.hp / Math.max(1, this.miniBoss.maxHp), 0, 1);
+      this.bossBarFill.width = Math.max(2, this.bossBarWidth * ratio);
+      this.bossNameText.setText(`MINI-BOSS: ${this.miniBoss.name}`).setColor('#fdba74');
+      this.bossBarFill.setFillStyle(0xf97316);
     } else {
       this.bossBarGroup.setVisible(false);
     }
@@ -1788,7 +2084,13 @@ export class GameScene extends Phaser.Scene {
       .setStrokeStyle(3, borderCol);
 
     const titleStr =
-      mode === 'victory' ? 'MISSION COMPLETE!' : mode === 'gameover' ? 'MISSION FAILED' : 'MISSION PAUSED';
+      mode === 'victory'
+        ? this.bossRush
+          ? 'BOSS RUSH COMPLETE!'
+          : 'MISSION COMPLETE!'
+        : mode === 'gameover'
+          ? 'MISSION FAILED'
+          : 'MISSION PAUSED';
     const titleCol = mode === 'victory' ? '#facc15' : mode === 'gameover' ? '#f87171' : theme.accentHex;
 
     const titlePos = this.screenToCam(w / 2, h / 2 - boxH / 2 + 32);
@@ -1806,8 +2108,10 @@ export class GameScene extends Phaser.Scene {
 
     const subStr =
       mode === 'victory'
-        ? `ALL 8 SYNDICATE SECTORS LIBERATED!\nFINAL SCORE: ${this.score}`
-        : `SECTOR ${this.stageId}: ${this.stage.name} [${DIFFICULTY_MODES[this.difficulty].label}]\nSCORE: ${this.score}  |  BEST: ${sharedProgress.highScore}`;
+        ? this.bossRush
+          ? `ALL 8 SYNDICATE BOSSES DEFEATED!\nFINAL SCORE: ${this.score}`
+          : `ALL 8 SYNDICATE SECTORS LIBERATED!\nFINAL SCORE: ${this.score}`
+        : `${this.bossRush ? `BOSS RUSH ${this.stageId}/8` : `SECTOR ${this.stageId}: ${this.stage.name}`} [${DIFFICULTY_MODES[this.difficulty].label}]\nSCORE: ${this.score}  |  BEST: ${sharedProgress.highScore}`;
 
     const subPos = this.screenToCam(w / 2, h / 2 - boxH / 2 + 76);
     const sub = this.add
@@ -1855,6 +2159,7 @@ export class GameScene extends Phaser.Scene {
     };
 
     const restartLives = DIFFICULTY_MODES[this.difficulty].lives;
+    const restartBombs = this.bossRush ? 2 : 1;
     if (mode === 'pause') {
       addModalBtn(-42, 'RESUME', 0x0284c7, () => this.setPaused(false));
       addModalBtn(0, `THEMES (${theme.name})`, 0x1e293b, () => this.openThemesModal());
@@ -1862,39 +2167,48 @@ export class GameScene extends Phaser.Scene {
         this.toggleRetroPad();
         this.openEndModal('pause');
       });
-      addModalBtn(84, 'RESTART STAGE', 0x334155, () =>
+      addModalBtn(84, this.bossRush ? 'RESTART RUSH' : 'RESTART STAGE', 0x334155, () =>
         this.scene.restart({
-          stageId: this.stageId,
+          stageId: this.bossRush ? 1 : this.stageId,
           difficulty: this.difficulty,
           score: 0,
           lives: restartLives,
           weapon: 'pulse',
+          weaponLevel: 1,
+          bombs: restartBombs,
           shield: false,
+          bossRush: this.bossRush,
         }),
       );
       addModalBtn(126, 'TITLE SCREEN', 0x1e293b, () => this.scene.start('TitleScene'));
     } else if (mode === 'gameover') {
-      addModalBtn(-6, 'CONTINUE STAGE', 0x0284c7, () =>
+      addModalBtn(-6, this.bossRush ? 'RETRY BOSS RUSH' : 'CONTINUE STAGE', 0x0284c7, () =>
         this.scene.restart({
-          stageId: this.stageId,
+          stageId: this.bossRush ? 1 : this.stageId,
           difficulty: this.difficulty,
           score: 0,
           lives: restartLives,
           weapon: 'pulse',
+          weaponLevel: 1,
+          bombs: restartBombs,
           shield: false,
+          bossRush: this.bossRush,
         }),
       );
-      addModalBtn(40, 'NEXT STAGE TEST', 0x334155, () =>
+      addModalBtn(40, this.bossRush ? 'NEXT BOSS' : 'NEXT STAGE TEST', 0x334155, () =>
         this.scene.restart({
           stageId: (this.stageId % STAGES.length) + 1,
           difficulty: this.difficulty,
           score: 0,
           lives: restartLives,
           weapon: 'pulse',
+          weaponLevel: 1,
+          bombs: restartBombs,
           shield: false,
+          bossRush: this.bossRush,
         }),
       );
-      addModalBtn(86, 'STAGE SELECT', 0x1e293b, () => this.scene.start('TitleScene'));
+      addModalBtn(86, 'TITLE SCREEN', 0x1e293b, () => this.scene.start('TitleScene'));
     } else {
       addModalBtn(-6, 'PLAY AGAIN', 0x0284c7, () =>
         this.scene.restart({
@@ -1903,10 +2217,13 @@ export class GameScene extends Phaser.Scene {
           score: 0,
           lives: restartLives,
           weapon: 'pulse',
+          weaponLevel: 1,
+          bombs: restartBombs,
           shield: false,
+          bossRush: this.bossRush,
         }),
       );
-      addModalBtn(40, 'STAGE SELECT', 0x334155, () => this.scene.start('TitleScene'));
+      addModalBtn(40, 'TITLE SCREEN', 0x334155, () => this.scene.start('TitleScene'));
     }
   }
 
@@ -1999,6 +2316,12 @@ export class GameScene extends Phaser.Scene {
       highScore: sharedProgress.highScore,
       lives: this.lives,
       weapon: this.player?.weapon ?? 'pulse',
+      weaponLevel: this.player?.weaponLevel ?? 1,
+      bombs: this.player?.bombs ?? 0,
+      maxBombs: this.player?.maxBombs ?? 5,
+      onHoverbike: this.player?.onHoverbike ?? false,
+      bossRush: this.bossRush,
+      miniBossActive: Boolean(this.miniBoss?.active && !this.miniBoss?.defeated),
       shield: this.player?.hasShield ?? false,
       bossActive: this.boss?.active ?? false,
       bossName: this.boss?.bossName ?? '',

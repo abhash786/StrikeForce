@@ -272,7 +272,7 @@ export class ThemeModal {
       .rectangle(px - imgW / 2 + 60, imgY - imgH / 2 + 20, 108, 26, 0x060d18, 0.88)
       .setStrokeStyle(2, 0x22d3ee);
     this.miniHelmet = this.scene.add
-      .image(px - imgW / 2 + 18, imgY - imgH / 2 + 20, 'vanguard_helmet')
+      .image(px - imgW / 2 + 18, imgY - imgH / 2 + 20, 'strikeforce_helmet')
       .setScale(0.6);
     const hudSampleTxt = this.scene.add
       .text(px - imgW / 2 + 32, imgY - imgH / 2 + 20, 'LIVES: 10', {
@@ -351,7 +351,7 @@ export class ThemeModal {
     this.previewPlat.setTexture(`tile_plat_1${suf}`);
     this.miniHero.setTexture(`hero_base${suf}`);
     this.miniGun.setTexture(`hero_rifle${suf}`);
-    this.miniHelmet.setTexture(`vanguard_helmet${suf}`);
+    this.miniHelmet.setTexture(`strikeforce_helmet${suf}`);
     this.previewHudPlate.setFillStyle(theme.hudBg, 0.88).setStrokeStyle(2, theme.hudBorder);
     this.previewTitle.setText(`PREVIEW: ${theme.name}`).setColor(theme.accentHex);
     this.previewSub.setText(theme.gearSummary);

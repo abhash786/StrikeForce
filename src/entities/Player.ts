@@ -13,6 +13,7 @@ export class Player {
   public sprite: Phaser.Physics.Arcade.Sprite;
   private gunSprite: Phaser.GameObjects.Image;
   private shieldSprite: Phaser.GameObjects.Image;
+  private hoverbikeSprite: Phaser.GameObjects.Image;
   private muzzleFlash: Phaser.GameObjects.Rectangle;
   private aimDot: Phaser.GameObjects.Arc;
   private scene: Phaser.Scene;
@@ -20,6 +21,10 @@ export class Player {
   private activeTheme: ThemeId = 'neon_cyber';
 
   public weapon: WeaponType = 'pulse';
+  public weaponLevel: 1 | 2 | 3 = 1;
+  public bombs = 1;
+  public readonly maxBombs = 5;
+  public onHoverbike = false;
   public hasShield = false;
   public facing: 1 | -1 = 1;
   public crouching = false;
@@ -32,15 +37,18 @@ export class Player {
   public alive = true;
 
   private lastShotAt = 0;
+  private lastBombAt = 0;
   private lastSafeX = 120;
   private lastSafeY = 396;
   private prevJumpPressed = false;
   private prevSlidePressed = false;
+  private prevBombPressed = false;
   private jumpBufferUntil = 0;
   private slideUntil = 0;
   private slideCooldownUntil = 0;
   private slideDir: 1 | -1 = 1;
   private slideDustTimer = 0;
+  private bikeExhaustTimer = 0;
   private muzzleTimer = 0;
   private hitFlashUntil = 0;
   private recoilOffset = 0;
@@ -68,6 +76,9 @@ export class Player {
     c: Phaser.Input.Keyboard.Key;
     k: Phaser.Input.Keyboard.Key;
     v: Phaser.Input.Keyboard.Key;
+    b: Phaser.Input.Keyboard.Key;
+    q: Phaser.Input.Keyboard.Key;
+    e: Phaser.Input.Keyboard.Key;
   };
 
   constructor(
@@ -92,7 +103,7 @@ export class Player {
     this.sprite.setDepth(15);
 
     const body = this.sprite.body as Phaser.Physics.Arcade.Body;
-    body.setMaxVelocity(420, 680);
+    body.setMaxVelocity(460, 680);
     this.syncBodyHitbox(false, false, false);
 
     this.sprite.on('animationstart', () => {
@@ -111,9 +122,16 @@ export class Player {
       .setDepth(16);
 
     this.shieldSprite = scene.add
-      .image(x, y - 30, `vanguard_shield${suf}`)
+      .image(x, y - 30, `strikeforce_shield${suf}`)
       .setScale(1.1)
       .setDepth(17)
+      .setVisible(false);
+
+    this.hoverbikeSprite = scene.add
+      .image(x, y - 10, 'hoverbike_chassis')
+      .setOrigin(0.5, 0.72)
+      .setScale(1.18)
+      .setDepth(14)
       .setVisible(false);
 
     this.muzzleFlash = scene.add.rectangle(x, y - 38, 12, 8, theme.muzzleColor).setDepth(19).setVisible(false);
@@ -139,6 +157,9 @@ export class Player {
       c: kb.addKey(Phaser.Input.Keyboard.KeyCodes.C),
       k: kb.addKey(Phaser.Input.Keyboard.KeyCodes.K),
       v: kb.addKey(Phaser.Input.Keyboard.KeyCodes.V),
+      b: kb.addKey(Phaser.Input.Keyboard.KeyCodes.B),
+      q: kb.addKey(Phaser.Input.Keyboard.KeyCodes.Q),
+      e: kb.addKey(Phaser.Input.Keyboard.KeyCodes.E),
     };
 
     this.bindPointerAndFocusGuards();
@@ -221,6 +242,7 @@ export class Player {
     this.clearMouseFire();
     this.prevJumpPressed = false;
     this.prevSlidePressed = false;
+    this.prevBombPressed = false;
     this.jumpBufferUntil = 0;
   }
 
@@ -246,7 +268,7 @@ export class Player {
     const suf = theme.heroSuffix;
 
     this.gunSprite.setTexture(`hero_rifle${suf}`);
-    this.shieldSprite.setTexture(`vanguard_shield${suf}`);
+    this.shieldSprite.setTexture(`strikeforce_shield${suf}`);
     this.muzzleFlash.setFillStyle(theme.muzzleColor);
 
     if (this.currentPose === 'run') {
@@ -381,7 +403,7 @@ export class Player {
     this.prevSlidePressed = slidePressed;
 
     const downJumpTriggered = grounded && aimDown && jumpJustPressed;
-    const wantSlide = slideJustPressed || (downJumpTriggered && !this.standingOnOneWay);
+    const wantSlide = !this.onHoverbike && (slideJustPressed || (downJumpTriggered && !this.standingOnOneWay));
 
     if (grounded && !this.sliding && now >= this.slideCooldownUntil && wantSlide) {
       this.sliding = true;
@@ -401,28 +423,43 @@ export class Player {
 
     // End slide when timer expires, hero walks off a ledge, or hero jumps out of slide
     if (this.sliding) {
-      if (now >= this.slideUntil || this.airborneTimer > 0.09) {
+      if (this.onHoverbike || now >= this.slideUntil || this.airborneTimer > 0.09) {
         this.sliding = false;
       } else if (!aimDown && jumpJustPressed) {
         this.sliding = false;
+        body.setAllowGravity(true);
         body.setVelocityY(-465);
+        this.standingOnOneWay = false;
+        this.standingOnBridge = false;
         this.jumpBufferUntil = 0;
         soundManager.jump();
       }
     }
 
-    // Crouch when grounded, holding Down, no horizontal input, not sliding, and not aim-locked
-    this.crouching = grounded && !this.sliding && aimDown && hDir === 0 && !aimLock;
+    // Crouch when grounded, holding Down, no horizontal input, not sliding, not on hoverbike, and not aim-locked
+    this.crouching = !this.onHoverbike && grounded && !this.sliding && aimDown && hDir === 0 && !aimLock;
 
     // Jump from ground (or buffered jump on touchdown)
     if (grounded && !this.sliding && !this.crouching && !aimDown && now <= this.jumpBufferUntil) {
-      body.setVelocityY(-465);
+      body.setAllowGravity(true);
+      body.setVelocityY(this.onHoverbike ? -515 : -465);
+      this.standingOnOneWay = false;
+      this.standingOnBridge = false;
       this.jumpBufferUntil = 0;
       soundManager.jump();
     }
 
-    // Horizontal locomotion
-    if (this.sliding) {
+    // Horizontal locomotion (Hoverbike high-speed cruise vs on-foot)
+    if (this.onHoverbike) {
+      const bikeVx = hDir > 0 ? 380 : hDir < 0 ? 135 : 285;
+      body.setVelocityX(bikeVx + windForceX * 0.3);
+      if (hDir >= 0) this.facing = 1;
+      this.bikeExhaustTimer -= dt;
+      if (this.bikeExhaustTimer <= 0) {
+        this.bikeExhaustTimer = 0.035;
+        this.spawnHoverbikeExhaust();
+      }
+    } else if (this.sliding) {
       const progress = Phaser.Math.Clamp(1 - (this.slideUntil - now) / 420, 0, 1);
       const slideSpeed = 365 - progress * 85;
       body.setVelocityX(this.slideDir * slideSpeed + windForceX * 0.35);
@@ -475,7 +512,9 @@ export class Player {
     // Update hero pose & animation
     this.sprite.setFlipX(this.facing === -1);
     let nextPose: 'idle' | 'run' | 'jump' | 'crouch' | 'slide' = 'idle';
-    if (this.sliding) {
+    if (this.onHoverbike) {
+      nextPose = !grounded && this.airborneTimer > 0.05 ? 'jump' : 'idle';
+    } else if (this.sliding) {
       nextPose = 'slide';
     } else if (this.crouching) {
       nextPose = 'crouch';
@@ -513,6 +552,18 @@ export class Player {
     }
     if (nextPose === 'run') {
       this.sprite.anims.timeScale = Phaser.Math.Clamp(Math.abs(body.velocity.x) / 215, 0.7, 1.35);
+    }
+
+    // Hoverbike chassis visual
+    if (this.onHoverbike) {
+      const hoverBob = grounded ? Math.sin(now * 0.025) * 2.2 : 0;
+      const pitch = grounded ? 0 : Phaser.Math.Clamp(body.velocity.y * 0.00045, -0.22, 0.18);
+      this.hoverbikeSprite
+        .setVisible(true)
+        .setPosition(this.sprite.x + 2, this.sprite.y - 4 + hoverBob)
+        .setRotation(pitch);
+    } else {
+      this.hoverbikeSprite.setVisible(false);
     }
 
     // Position articulated heavy rifle with recoil kickback & 8-way aim dot
@@ -565,17 +616,30 @@ export class Player {
       this.shieldSprite.setVisible(false);
     }
 
-    // Firing
+    // Bomb throw input (B, Q, E, Gamepad L1, or Retro Pad BOMB)
+    const bombPressed = this.keys.b.isDown || this.keys.q.isDown || this.keys.e.isDown || gp.bomb || retro.bomb;
+    const bombJustPressed = bombPressed && !this.prevBombPressed;
+    this.prevBombPressed = bombPressed;
+    if (bombJustPressed && this.bombs > 0 && now - this.lastBombAt >= 360) {
+      this.bombs -= 1;
+      this.lastBombAt = now;
+      this.projectiles.spawnPlayerBomb(shoulderX + this.facing * 14, shoulderY - 6, this.facing, this.aimAngleDeg);
+      soundManager.bombThrow();
+      retroController.setBombCount(this.bombs);
+    }
+
+    // Firing (faster cooldown at higher weapon levels)
     if (fireHeld) {
-      if (now - this.lastShotAt >= meta.fireCooldownMs) {
+      const cdMult = this.weaponLevel === 3 ? 0.84 : this.weaponLevel === 2 ? 0.92 : 1;
+      if (now - this.lastShotAt >= meta.fireCooldownMs * cdMult) {
         this.lastShotAt = now;
         const rad = Phaser.Math.DegToRad(this.aimAngleDeg);
         const mx = shoulderX + Math.cos(rad) * 28;
         const my = shoulderY + Math.sin(rad) * 28;
-        this.projectiles.spawnPlayerShot(mx, my, rad, this.weapon);
+        this.projectiles.spawnPlayerShot(mx, my, rad, this.weapon, this.weaponLevel);
         soundManager.shoot(this.weapon);
 
-        const heavy = this.weapon === 'spread' || this.weapon === 'laser' || this.weapon === 'homing';
+        const heavy = this.weapon === 'spread' || this.weapon === 'laser' || this.weapon === 'homing' || this.weaponLevel >= 2;
         const flashCol = this.activeTheme === 'neon_cyber' ? meta.color : tMeta.muzzleColor;
         this.recoilOffset = this.weapon === 'spread' || this.weapon === 'laser' ? 4.5 : 2.5;
         this.muzzleFlash
@@ -586,7 +650,6 @@ export class Player {
           .setVisible(true);
         this.muzzleTimer = 0.048;
         this.spawnMuzzleSparks(mx, my, rad, flashCol, heavy ? 5 : 3);
-        this.triggerWeaponShake(this.weapon);
       }
     }
 
@@ -600,6 +663,25 @@ export class Player {
     // Reset per-frame surface flags (set during Arcade physics step before update)
     this.standingOnOneWay = false;
     this.standingOnBridge = false;
+  }
+
+  private spawnHoverbikeExhaust(): void {
+    const tMeta = VISUAL_THEMES[this.activeTheme];
+    const ex = this.sprite.x - 32;
+    const ey = this.sprite.y - 10;
+    for (let i = 0; i < 2; i++) {
+      const flame = this.scene.add
+        .rectangle(ex, ey + (Math.random() - 0.5) * 6, 8 + Math.random() * 5, 4, i === 0 ? tMeta.thrusterOuter : tMeta.thrusterInner, 0.85)
+        .setDepth(13);
+      this.scene.tweens.add({
+        targets: flame,
+        x: ex - (26 + Math.random() * 18),
+        alpha: 0,
+        scaleX: 1.8,
+        duration: 140,
+        onComplete: () => flame.destroy(),
+      });
+    }
   }
 
   private spawnSlideDust(): void {
@@ -626,21 +708,6 @@ export class Player {
         duration: 210 + Math.random() * 90,
         onComplete: () => puff.destroy(),
       });
-    }
-  }
-
-  private triggerWeaponShake(weapon: WeaponType): void {
-    const cam = this.scene.cameras.main;
-    const shakeCfg: Record<WeaponType, { dur: number; intensity: number }> = {
-      rapid: { dur: 32, intensity: 0.0012 },
-      pulse: { dur: 40, intensity: 0.0017 },
-      homing: { dur: 55, intensity: 0.0025 },
-      laser: { dur: 65, intensity: 0.0032 },
-      spread: { dur: 70, intensity: 0.0036 },
-    };
-    const cfg = shakeCfg[weapon];
-    if (!cam.shakeEffect.isRunning || cam.shakeEffect.intensity.x <= cfg.intensity) {
-      cam.shake(cfg.dur, cfg.intensity);
     }
   }
 
@@ -730,6 +797,7 @@ export class Player {
     this.sprite.destroy();
     this.gunSprite.destroy();
     this.shieldSprite.destroy();
+    this.hoverbikeSprite.destroy();
     this.muzzleFlash.destroy();
     this.aimDot.destroy();
   }

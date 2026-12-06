@@ -331,7 +331,7 @@ export function buildAllProceduralTextures(scene: Phaser.Scene): void {
     const t = VISUAL_THEMES[tid];
     const suffix = tid === 'neon_cyber' ? '' : `_${tid}`;
 
-    makeCanvas(scene, `vanguard_helmet${suffix}`, 32, 32, (ctx) => {
+    makeCanvas(scene, `strikeforce_helmet${suffix}`, 32, 32, (ctx) => {
       ctx.fillStyle = '#09111e';
       ctx.fillRect(4, 3, 24, 24);
       ctx.fillStyle = t.helmetShell;
@@ -353,7 +353,7 @@ export function buildAllProceduralTextures(scene: Phaser.Scene): void {
       ctx.fillRect(6, 24, 19, 4);
     });
 
-    makeCanvas(scene, `vanguard_shield${suffix}`, 64, 64, (ctx) => {
+    makeCanvas(scene, `strikeforce_shield${suffix}`, 64, 64, (ctx) => {
       ctx.strokeStyle = t.accentHex;
       ctx.lineWidth = 2.5;
       ctx.beginPath();
@@ -411,13 +411,14 @@ export function buildAllProceduralTextures(scene: Phaser.Scene): void {
     });
   });
 
-  // Power-up capsules [R, S, L, H, B] (32x32 POT)
+  // Power-up capsules [R, S, L, H, B, M] (32x32 POT)
   const puColors: Record<string, string> = {
     R: '#22d3ee',
     S: '#f97316',
     L: '#e879f9',
     H: '#a3e635',
     B: '#38bdf8',
+    M: '#ef4444',
   };
   Object.entries(puColors).forEach(([code, col]) => {
     makeCanvas(scene, `powerup_${code}`, 32, 32, (ctx) => {
@@ -555,5 +556,68 @@ export function buildAllProceduralTextures(scene: Phaser.Scene): void {
     grad.addColorStop(1, 'rgba(239, 68, 68, 0)');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, 16, 16);
+  });
+
+  // Plasma Mega-Bomb thrown projectile (32x32 POT)
+  makeCanvas(scene, 'proj_bomb', 32, 32, (ctx) => {
+    const glow = ctx.createRadialGradient(16, 16, 2, 16, 16, 15);
+    glow.addColorStop(0, 'rgba(254, 240, 138, 0.95)');
+    glow.addColorStop(0.55, 'rgba(239, 68, 68, 0.55)');
+    glow.addColorStop(1, 'rgba(239, 68, 68, 0)');
+    ctx.fillStyle = glow;
+    ctx.fillRect(0, 0, 32, 32);
+
+    ctx.fillStyle = '#1e293b';
+    ctx.beginPath();
+    ctx.arc(16, 17, 9, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#fbbf24';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    ctx.fillStyle = '#ef4444';
+    ctx.beginPath();
+    ctx.arc(16, 17, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#fef08a';
+    ctx.fillRect(14, 5, 4, 5);
+  });
+
+  // High-Speed StrikeForce Hoverbike Chassis (64x32 POT)
+  makeCanvas(scene, 'hoverbike_chassis', 64, 32, (ctx) => {
+    // Rear thruster glow
+    ctx.fillStyle = '#38bdf8';
+    ctx.fillRect(2, 13, 10, 8);
+    ctx.fillStyle = '#e0f2fe';
+    ctx.fillRect(4, 15, 7, 4);
+
+    // Armored chassis body
+    ctx.fillStyle = '#0f172a';
+    ctx.beginPath();
+    ctx.moveTo(10, 22);
+    ctx.lineTo(14, 11);
+    ctx.lineTo(44, 9);
+    ctx.lineTo(60, 16);
+    ctx.lineTo(56, 24);
+    ctx.lineTo(14, 25);
+    ctx.closePath();
+    ctx.fill();
+
+    // Metallic hull trim & cyan energy rail
+    ctx.fillStyle = '#334155';
+    ctx.fillRect(16, 12, 30, 5);
+    ctx.fillStyle = '#22d3ee';
+    ctx.fillRect(15, 18, 39, 3);
+    ctx.fillStyle = '#f97316';
+    ctx.fillRect(46, 12, 10, 4);
+
+    // Front headlight cone
+    ctx.fillStyle = '#fef08a';
+    ctx.fillRect(57, 15, 5, 4);
+
+    // Hover repulsor pads underneath
+    ctx.fillStyle = '#67e8f9';
+    ctx.fillRect(16, 26, 12, 3);
+    ctx.fillRect(40, 26, 12, 3);
   });
 }

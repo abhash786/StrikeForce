@@ -89,6 +89,15 @@ export const STAGES: StageConfig[] = [
       { x: 5300, y: 108, code: 'B' },
       { x: 6560, y: 120, code: 'H' },
     ],
+    bombPickup: { x: 2048, y: 212 },
+    hoverbikeZone: { startX: 1620, endX: 3080 },
+    miniBoss: {
+      triggerX: 3420,
+      name: 'VANGUARD JUGGERNAUT',
+      subtitle: 'TETHER GARRISON ARMORED ENFORCER',
+      kind: 'juggernaut',
+      hp: 34,
+    },
     ambush: {
       triggerX: 3420,
       title: 'AMBUSH DETECTED',
@@ -216,6 +225,14 @@ export const STAGES: StageConfig[] = [
       { x: 5620, y: 110, code: 'B' },
       { x: 6640, y: 116, code: 'L' },
     ],
+    bombPickup: { x: 2740, y: 188 },
+    miniBoss: {
+      triggerX: 3380,
+      name: 'INFERNO INTERCEPTOR',
+      subtitle: 'SMELTER HEAVY GUNSHIP',
+      kind: 'interceptor',
+      hp: 38,
+    },
     ambush: {
       triggerX: 3380,
       title: 'AMBUSH DETECTED',
@@ -329,6 +346,15 @@ export const STAGES: StageConfig[] = [
       { x: 4920, y: 106, code: 'B' },
       { x: 5880, y: 114, code: 'R' },
     ],
+    bombPickup: { x: 2260, y: 200 },
+    hoverbikeZone: { startX: 1760, endX: 2820 },
+    miniBoss: {
+      triggerX: 2980,
+      name: 'CRYO-VALKYRIE COMMANDER',
+      subtitle: 'GLACIAL EXO-ASSAULT LEADER',
+      kind: 'valkyrie',
+      hp: 40,
+    },
     ambush: {
       triggerX: 2980,
       title: 'AMBUSH DETECTED',
@@ -453,6 +479,14 @@ export const STAGES: StageConfig[] = [
       { x: 5280, y: 108, code: 'B' },
       { x: 6680, y: 116, code: 'H' },
     ],
+    bombPickup: { x: 2900, y: 264 },
+    miniBoss: {
+      triggerX: 3680,
+      name: 'VAULT WARDEN MECH',
+      subtitle: 'CYBER-LOCKDOWN JUGGERNAUT',
+      kind: 'juggernaut',
+      hp: 42,
+    },
     ambush: {
       triggerX: 3680,
       title: 'AMBUSH DETECTED',
@@ -575,6 +609,14 @@ export const STAGES: StageConfig[] = [
       { x: 5260, y: 112, code: 'B' },
       { x: 6600, y: 116, code: 'L' },
     ],
+    bombPickup: { x: 2940, y: 264 },
+    miniBoss: {
+      triggerX: 3620,
+      name: 'STORMHAWK INTERCEPTOR',
+      subtitle: 'ION SPIRE AERIAL GUNSHIP',
+      kind: 'interceptor',
+      hp: 44,
+    },
     ambush: {
       triggerX: 3620,
       title: 'AMBUSH DETECTED',
@@ -689,6 +731,15 @@ export const STAGES: StageConfig[] = [
       { x: 4940, y: 112, code: 'B' },
       { x: 6120, y: 114, code: 'L' },
     ],
+    bombPickup: { x: 2600, y: 256 },
+    hoverbikeZone: { startX: 1660, endX: 2980 },
+    miniBoss: {
+      triggerX: 3320,
+      name: 'SKY-VALKYRIE ACE',
+      subtitle: 'DRYDOCK INTERCEPT WING LEADER',
+      kind: 'valkyrie',
+      hp: 46,
+    },
     ambush: {
       triggerX: 3320,
       title: 'AMBUSH DETECTED',
@@ -813,6 +864,14 @@ export const STAGES: StageConfig[] = [
       { x: 5360, y: 112, code: 'B' },
       { x: 6860, y: 116, code: 'R' },
     ],
+    bombPickup: { x: 3140, y: 268 },
+    miniBoss: {
+      triggerX: 3860,
+      name: 'QUANTUM VALKYRIE',
+      subtitle: 'SINGULARITY CONTAINMENT COMMANDER',
+      kind: 'valkyrie',
+      hp: 48,
+    },
     ambush: {
       triggerX: 3860,
       title: 'AMBUSH DETECTED',
@@ -937,6 +996,14 @@ export const STAGES: StageConfig[] = [
       { x: 5620, y: 112, code: 'H' },
       { x: 7180, y: 112, code: 'R' },
     ],
+    bombPickup: { x: 3340, y: 264 },
+    miniBoss: {
+      triggerX: 4020,
+      name: 'CITADEL DREADNOUGHT',
+      subtitle: 'COMMAND DECK HEAVY JUGGERNAUT',
+      kind: 'juggernaut',
+      hp: 52,
+    },
     ambush: {
       triggerX: 4020,
       title: 'AMBUSH DETECTED',
