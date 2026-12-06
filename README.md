@@ -1,6 +1,6 @@
-# StrikeForce — Neon Vanguard
+# StrikeForce
 
-**Neon Vanguard** is a 2D run-and-gun action game built with **TypeScript** and **Phaser 4 (`4.2.1`)**, featuring 8 stages, 8 bosses, multiple visual themes, physical gamepad support, and built-in mobile touch controls (`RetroController` / Pillowfort touch-gamepad fallback).
+**StrikeForce** is a 2D run-and-gun action game built with **TypeScript** and **Phaser 4 (`4.2.1`)**, featuring 8 stages, 8 bosses, multiple visual themes, physical gamepad support, and built-in mobile touch controls (`RetroController` / Pillowfort touch-gamepad fallback).
 
 > **Repository Status:**  
 > This repository contains the TypeScript game source ([`src/`](src)), [`index.html`](index.html), [`manifest.webmanifest`](manifest.webmanifest), [`assets/`](assets), prebuilt web bundle ([`dist/bundle.js`](dist/bundle.js)), and [`pillowfort/`](pillowfort) type definitions. It does **not** include `node_modules` or a native `android/` wrapper by default — [`build-android.ps1`](build-android.ps1) automates all setup and Android packaging on Windows.
@@ -41,7 +41,7 @@ adb install -r .\AB-dist\StrikeForce-v1.0.0-debug.apk
 ```
 
 ### What `build-android.ps1` Automates
-1. **Windows Dependencies:** Detects or auto-installs **Node.js LTS** (`winget`), **JDK 17–21** (uses Android Studio JBR or installs Temurin JDK 17 via `winget`), and **Android SDK** (uses existing `ANDROID_HOME` or downloads Android Command Line Tools, accepts SDK licenses, and installs `platform-tools` + target SDK platform).
+1. **Windows Dependencies:** Detects or auto-installs **Node.js LTS** (`winget`), **JDK 21–27** (uses Android Studio JBR or installs Temurin JDK 21 via `winget`), and **Android SDK** (uses existing `ANDROID_HOME` or downloads Android Command Line Tools, accepts SDK licenses, and installs `platform-tools` + target SDK platform).
 2. **Project & npm Setup:** Creates `package.json` and `tsconfig.json` if missing, and installs `phaser@4.2.1`, `@capacitor/core`, `typescript`, `esbuild`, `@capacitor/cli`, and `@capacitor/android`.
 3. **Offline Web Build (`www/`):** Runs `tsc --noEmit`, bundles `src/main.ts` + Phaser into `www/dist/bundle.js`, copies `assets/` and `manifest.webmanifest`, and removes external CDN `<script>` tags from `www/index.html` so the Android app runs 100% offline.
 4. **Capacitor Android Setup (`android/`):** Creates `capacitor.config.json` and `android/` if missing, runs `npx cap sync android`, writes `android/local.properties`, and configures `sensorLandscape` orientation in `AndroidManifest.xml`.
@@ -64,7 +64,8 @@ adb install -r .\AB-dist\StrikeForce-v1.0.0-debug.apk
 | `-KeyAlias` | `"strikeforce"` | Key alias inside the keystore |
 | `-StorePass` | `"StrikeForce#2026"` | Keystore password (override for production Play Store releases) |
 | `-KeyPass` | *(same as `-StorePass`)* | Key password |
-| `-SkipInstall` | `$false` | Skips `npm install` when `node_modules/` already exists |
+| `-SkipInstall` | `$false` | Forces skipping `npm install` when `node_modules/` already exists (already skipped automatically when all required packages are present) |
+| `-ForceInstall` | `$false` | Re-runs `npm install` even if all required packages are already present in `node_modules/` |
 | `-Clean` | `$false` | Runs Gradle `clean` before building APK and AAB |
 
 ---
@@ -95,7 +96,7 @@ adb install -r .\AB-dist\StrikeForce-v1.0.0-debug.apk
 | **Save / Persistence** | **Web Storage API (`localStorage` + in-memory fallback)** & **Pillowfort Storage SDK `v1`** | Progress, high scores, cleared stages, mute & theme state in [`platform.ts`](src/platform.ts) & [`pillowfort/storage.d.ts`](pillowfort/storage.d.ts) |
 | **UI Shell, Font & PWA** | **HTML5 / CSS3** (`100dvh`), **Silkscreen TTF** (SIL OFL 1.1), **Web App Manifest** | Viewport/shell in [`index.html`](index.html); pixel font in [`assets/fonts/`](assets/fonts); install/icon metadata in [`manifest.webmanifest`](manifest.webmanifest) & [`assets/icons/`](assets/icons) |
 | **Bundler & Build Tooling** | **esbuild** (`es2020`, IIFE bundle) & **Node.js / npm** (18/20+ LTS) | Compiles `src/main.ts` into [`dist/bundle.js`](dist/bundle.js) (or `www/dist/bundle.js` with Phaser bundled for offline Android) |
-| **Android Packaging** | **Capacitor** (`@capacitor/core`, `@capacitor/cli`, `@capacitor/android`), **Android Gradle Plugin**, **JDK 17–21**, **Android SDK** (`platform-tools`, `cmdline-tools`) | Automated by [`build-android.ps1`](build-android.ps1) to wrap `www/` into `android/`, sign with `keytool` (PKCS12 `.jks`), and build `.apk` & `.aab` into `AB-dist/` |
+| **Android Packaging** | **Capacitor** (`@capacitor/core`, `@capacitor/cli`, `@capacitor/android`), **Android Gradle Plugin 9**, **JDK 21–27**, **Android SDK** (`platform-tools`, `cmdline-tools`) | Automated by [`build-android.ps1`](build-android.ps1) to wrap `www/` into `android/`, sign with `keytool` (PKCS12 `.jks`), and build `.apk` & `.aab` into `AB-dist/` |
 
 ---
 
@@ -113,14 +114,14 @@ adb install -r .\AB-dist\StrikeForce-v1.0.0-debug.apk
 ### B. Additional Dependencies for Android APK / AAB Builds
 | Dependency | Version / Details | Download / Install |
 | --- | --- | --- |
-| **Java Development Kit (JDK)** | **JDK 17** or **JDK 21** (required by Android Gradle Plugin) | Bundled with Android Studio (JBR) or [Adoptium Temurin](https://adoptium.net/) |
+| **Java Development Kit (JDK)** | **JDK 21–27** (required by Capacitor 9 / Gradle 9 / AGP 9) | Bundled with Android Studio (JBR) or [Adoptium Temurin JDK 21](https://adoptium.net/) |
 | **Android Studio** | Latest stable (includes Android SDK, Gradle, Emulator, `adb`) | [developer.android.com/studio](https://developer.android.com/studio) |
-| **Android SDK & Tools** | Android SDK Platform (API 34/35+), Android SDK Build-Tools, Android SDK Platform-Tools (`adb`) | Installed via Android Studio **SDK Manager** |
+| **Android SDK & Tools** | Android SDK Platform (API 37 / matching `variables.gradle`), Android SDK Build-Tools, Android SDK Platform-Tools (`adb`) | Installed via Android Studio **SDK Manager** |
 | **Capacitor** | `@capacitor/core`, `@capacitor/cli`, `@capacitor/android` | Installed via `npm` |
 
 #### Recommended Windows Environment Variables
 After installing Android Studio and JDK, set these in **Windows Settings → System → About → Advanced system settings → Environment Variables**:
-- `JAVA_HOME`: e.g. `C:\Program Files\Android\Android Studio\jbr` (or your Temurin JDK 17/21 path)
+- `JAVA_HOME`: e.g. `C:\Program Files\Android\Android Studio\jbr` (or your Temurin JDK 21 path)
 - `ANDROID_HOME`: `C:\Users\<YourUsername>\AppData\Local\Android\Sdk`
 - Add to `Path`:
   - `%JAVA_HOME%\bin`
@@ -234,7 +235,7 @@ Copy-Item -Recurse -Force assets www\assets
 
 ### Step 3: Initialize Capacitor and Add Android Platform
 ```powershell
-npx cap init "Neon Vanguard" com.strikeforce.neonvanguard --web-dir=www
+npx cap init "StrikeForce" com.strikeforce.neonvanguard --web-dir=www
 npx cap add android
 npx cap sync android
 ```

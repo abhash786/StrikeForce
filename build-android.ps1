@@ -1,15 +1,15 @@
 <#
 .SYNOPSIS
-    Automated Windows setup and build script for StrikeForce (Android APK & Play Store AAB).
+    Automated, idempotent Windows setup and build script for StrikeForce (Android APK & Play Store AAB).
 
 .DESCRIPTION
-    Works on any clean Windows 10/11 machine:
-    1. Detects or installs Node.js LTS, JDK 17-21 (or Android Studio JBR), and Android SDK / Command Line Tools + licenses.
-    2. Initializes package.json / tsconfig.json if missing and installs all npm dependencies (Phaser 4.2.1 + Capacitor).
+    Works on any clean or already-configured Windows 10/11 machine without re-downloading existing dependencies:
+    1. Detects existing Node.js LTS, JDK 21-27 (or Android Studio JBR), and Android SDK; installs only what is missing.
+    2. Initializes package.json / tsconfig.json if missing and installs only missing npm dependencies.
     3. Bundles src/main.ts + Phaser into www/dist/bundle.js and prepares offline-ready assets.
     4. Initializes/syncs the Capacitor Android project (android/) and configures landscape orientation.
     5. Creates a release upload keystore (if missing) and configures Gradle release signing.
-    6. Builds Debug APK, Signed Release APK, and Signed Release AAB.
+    6. Builds Debug APK, Signed Release APK, and Signed Release AAB (using cached Gradle artifacts when available).
     7. Packages all final APK & AAB deliverables into the "AB-dist" folder.
 
 .EXAMPLE
@@ -29,6 +29,7 @@ param(
     [string]$StorePass = "StrikeForce#2026",
     [string]$KeyPass = "",
     [switch]$SkipInstall,
+    [switch]$ForceInstall,
     [switch]$Clean
 )
 
@@ -106,7 +107,22 @@ function Refresh-SessionPath {
 
 function Resolve-NodeJs {
     if (-not (Get-Command node -ErrorAction SilentlyContinue) -or -not (Get-Command npm -ErrorAction SilentlyContinue)) {
-        Write-WarnMsg "Node.js/npm not found in PATH. Attempting automatic installation via winget..."
+        $nodeCandidates = @(
+            "C:\Program Files\nodejs",
+            "C:\Program Files (x86)\nodejs",
+            "$env:LOCALAPPDATA\Programs\nodejs",
+            "$env:APPDATA\nvm\current"
+        )
+        foreach ($dir in $nodeCandidates) {
+            if ((Test-Path (Join-Path $dir "node.exe")) -and (Test-Path (Join-Path $dir "npm.cmd"))) {
+                $env:Path = "$dir;$env:Path"
+                break
+            }
+        }
+    }
+
+    if (-not (Get-Command node -ErrorAction SilentlyContinue) -or -not (Get-Command npm -ErrorAction SilentlyContinue)) {
+        Write-WarnMsg "Node.js/npm not found on machine. Attempting installation via winget..."
         if (Get-Command winget -ErrorAction SilentlyContinue) {
             Invoke-Checked -FilePath "winget" -Arguments @("install", "--id", "OpenJS.NodeJS.LTS", "-e", "--accept-package-agreements", "--accept-source-agreements")
             Refresh-SessionPath
@@ -120,6 +136,7 @@ function Resolve-NodeJs {
             }
         }
     }
+
     $prevEap = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
     $nodeVer = & node -v
@@ -155,7 +172,13 @@ function Resolve-JavaJdk {
         "C:\Program Files\Android\Android Studio\jre",
         "$env:LOCALAPPDATA\Programs\Android Studio\jbr"
     )
-    $programRoots = @("C:\Program Files\Eclipse Adoptium", "C:\Program Files\Microsoft", "C:\Program Files\Java", "C:\Program Files\Zulu")
+    $programRoots = @(
+        "C:\Program Files\Eclipse Adoptium",
+        "C:\Program Files\Microsoft",
+        "C:\Program Files\Java",
+        "C:\Program Files\Zulu",
+        "C:\Program Files\Amazon Corretto"
+    )
     foreach ($root in $programRoots) {
         if (Test-Path $root) {
             Get-ChildItem -Path $root -Directory -ErrorAction SilentlyContinue | Sort-Object Name -Descending | ForEach-Object {
@@ -175,7 +198,8 @@ function Resolve-JavaJdk {
         $keytoolExe = Join-Path $dir "bin\keytool.exe"
         if ($dir -and (Test-Path $javaExe) -and (Test-Path $keytoolExe)) {
             $major = Get-JavaMajorVersion -JavaExe $javaExe
-            if ($major -ge 17 -and $major -le 21) {
+            # Capacitor 9 / Gradle 9.x / JavaVersion.VERSION_21 requires JDK 21-27
+            if ($major -ge 21 -and $major -le 27) {
                 $foundJavaHome = $dir
                 break
             }
@@ -183,17 +207,17 @@ function Resolve-JavaJdk {
     }
 
     if (-not $foundJavaHome -and (Get-Command winget -ErrorAction SilentlyContinue)) {
-        Write-WarnMsg "Compatible JDK (17-21) not found. Installing Eclipse Adoptium Temurin JDK 17 via winget..."
-        Invoke-Checked -FilePath "winget" -Arguments @("install", "--id", "EclipseAdoptium.Temurin.17.JDK", "-e", "--accept-package-agreements", "--accept-source-agreements")
+        Write-WarnMsg "Compatible JDK (21-27) not found on machine. Installing Eclipse Adoptium Temurin JDK 21 via winget..."
+        Invoke-Checked -FilePath "winget" -Arguments @("install", "--id", "EclipseAdoptium.Temurin.21.JDK", "-e", "--accept-package-agreements", "--accept-source-agreements")
         Refresh-SessionPath
         if (Test-Path "C:\Program Files\Eclipse Adoptium") {
-            $jdkDir = Get-ChildItem "C:\Program Files\Eclipse Adoptium" -Directory | Where-Object { $_.Name -match 'jdk-17|jdk-21' } | Sort-Object Name -Descending | Select-Object -First 1
+            $jdkDir = Get-ChildItem "C:\Program Files\Eclipse Adoptium" -Directory | Where-Object { $_.Name -match 'jdk-21|jdk-25' } | Sort-Object Name -Descending | Select-Object -First 1
             if ($jdkDir) { $foundJavaHome = $jdkDir.FullName }
         }
     }
 
     if (-not $foundJavaHome) {
-        throw "JDK 17 or 21 (or Android Studio JBR) is required for Android Gradle builds. Install Temurin JDK 17 or Android Studio and re-run."
+        throw "JDK 21-27 (or Android Studio JBR) is required for Capacitor Android Gradle builds. Install Temurin JDK 21 or Android Studio and re-run."
     }
 
     $env:JAVA_HOME = $foundJavaHome
@@ -201,7 +225,8 @@ function Resolve-JavaJdk {
     if ($env:Path -notlike "*$javaBin*") {
         $env:Path = "$javaBin;$env:Path"
     }
-    Write-Ok "JAVA_HOME = $env:JAVA_HOME"
+    $javaMajor = Get-JavaMajorVersion -JavaExe (Join-Path $javaBin "java.exe")
+    Write-Ok "JAVA_HOME = $env:JAVA_HOME (JDK $javaMajor)"
 }
 
 function Install-AndroidCommandLineTools {
@@ -216,7 +241,7 @@ function Install-AndroidCommandLineTools {
     Write-Info "Downloading Android Command Line Tools into $cmdlineLatest ..."
     New-Item -ItemType Directory -Force -Path (Join-Path $SdkRoot "cmdline-tools") | Out-Null
 
-    $downloadUrl = "https://dl.google.com/android/repository/commandlinetools-win-11076708_latest.zip"
+    $downloadUrl = "https://dl.google.com/android/repository/commandlinetools-win-13114758_latest.zip"
     try {
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
         $studioPage = Invoke-WebRequest -Uri "https://developer.android.com/studio" -UseBasicParsing -TimeoutSec 15
@@ -328,24 +353,70 @@ function Ensure-TargetSdkPackages {
     }
     if (-not $compileSdk) { return }
 
-    $platformDir = Join-Path $env:ANDROID_HOME "platforms\android-$compileSdk"
-    if (-not (Test-Path $platformDir)) {
-        $sdkManager = Get-ChildItem -Path (Join-Path $env:ANDROID_HOME "cmdline-tools") -Filter "sdkmanager.bat" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
-        $sdkManagerPath = if ($sdkManager) { $sdkManager.FullName } else { Install-AndroidCommandLineTools -SdkRoot $env:ANDROID_HOME }
+    $platformsRoot = Join-Path $env:ANDROID_HOME "platforms"
+    $existingPlatform = $null
+    if (Test-Path $platformsRoot) {
+        $existingPlatform = Get-ChildItem -Path $platformsRoot -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -eq "android-$compileSdk" -or $_.Name -like "android-$compileSdk.*" } |
+            Select-Object -First 1
+    }
 
-        Write-Info "Installing Android SDK platform android-$compileSdk..."
-        $prevEap = $ErrorActionPreference
-        $ErrorActionPreference = "Continue"
+    if ($existingPlatform) {
+        Write-Ok "Android SDK platform already installed: $($existingPlatform.Name)"
+        return
+    }
+
+    $sdkManager = Get-ChildItem -Path (Join-Path $env:ANDROID_HOME "cmdline-tools") -Filter "sdkmanager.bat" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+    $sdkManagerPath = if ($sdkManager) { $sdkManager.FullName } else { Install-AndroidCommandLineTools -SdkRoot $env:ANDROID_HOME }
+
+    Write-Info "Installing Android SDK platform android-$compileSdk..."
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        ("y`n" * 12) | & $sdkManagerPath --sdk_root="$env:ANDROID_HOME" --licenses | Out-Null
+        & $sdkManagerPath --sdk_root="$env:ANDROID_HOME" "platforms;android-$compileSdk"
+        if ($LASTEXITCODE -ne 0) {
+            & $sdkManagerPath --sdk_root="$env:ANDROID_HOME" "platforms;android-$compileSdk.0"
+        }
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
+}
+
+function Test-NpmPackageInstalled {
+    param(
+        [string]$PackageSpec
+    )
+    $pkgName = $PackageSpec
+    $requiredVersion = $null
+
+    if ($PackageSpec -match '^(@[^/]+/[^@]+|[^@]+)@(.+)$') {
+        $pkgName = $Matches[1]
+        $requiredVersion = $Matches[2]
+    }
+
+    $pkgPathParts = $pkgName -split '/'
+    $pkgDir = Join-Path $ProjectRoot "node_modules"
+    foreach ($part in $pkgPathParts) {
+        $pkgDir = Join-Path $pkgDir $part
+    }
+
+    $pkgJsonFile = Join-Path $pkgDir "package.json"
+    if (-not (Test-Path $pkgJsonFile)) {
+        return $false
+    }
+
+    if ($requiredVersion) {
         try {
-            ("y`n" * 12) | & $sdkManagerPath --sdk_root="$env:ANDROID_HOME" --licenses | Out-Null
-            & $sdkManagerPath --sdk_root="$env:ANDROID_HOME" "platforms;android-$compileSdk"
-            if ($LASTEXITCODE -ne 0) {
-                Write-WarnMsg "sdkmanager exited with $LASTEXITCODE; Gradle will attempt auto-download if needed."
+            $meta = Get-Content -Path $pkgJsonFile -Raw | ConvertFrom-Json
+            if ($meta.version -ne $requiredVersion) {
+                return $false
             }
-        } finally {
-            $ErrorActionPreference = $prevEap
+        } catch {
+            return $false
         }
     }
+    return $true
 }
 
 # ============================================================================
@@ -357,7 +428,7 @@ Resolve-JavaJdk
 Resolve-AndroidSdk
 
 # ============================================================================
-# STEP 2: Initialize Project Config & Install npm Packages
+# STEP 2: Initialize Project Config & Install Missing npm Packages
 # ============================================================================
 Write-Step "2/7 Setting up package.json, tsconfig.json & npm dependencies"
 
@@ -380,6 +451,8 @@ if (-not (Test-Path $packageJsonPath)) {
 "@
     Write-Utf8NoBom -Path $packageJsonPath -Content $pkgJson
     Write-Ok "Created package.json"
+} else {
+    Write-Ok "Using existing package.json"
 }
 
 $tsconfigPath = Join-Path $ProjectRoot "tsconfig.json"
@@ -401,20 +474,38 @@ if (-not (Test-Path $tsconfigPath)) {
 "@
     Write-Utf8NoBom -Path $tsconfigPath -Content $tsconfig
     Write-Ok "Created tsconfig.json"
+} else {
+    Write-Ok "Using existing tsconfig.json"
 }
 
 $requiredRuntime = @("phaser@4.2.1", "@capacitor/core")
 $requiredDev = @("typescript", "esbuild", "@capacitor/cli", "@capacitor/android")
 
-if (-not $SkipInstall -or -not (Test-Path (Join-Path $ProjectRoot "node_modules"))) {
-    Write-Info "Installing runtime npm dependencies ($($requiredRuntime -join ', '))..."
+if ($SkipInstall -and (Test-Path (Join-Path $ProjectRoot "node_modules"))) {
+    Write-Info "Skipping npm install (-SkipInstall specified)"
+} elseif ($ForceInstall) {
+    Write-Info "Installing all runtime npm dependencies (-ForceInstall)..."
     Invoke-Checked -FilePath "npm" -Arguments (@("install", "--no-audit", "--no-fund") + $requiredRuntime)
-
-    Write-Info "Installing dev/Android npm dependencies ($($requiredDev -join ', '))..."
+    Write-Info "Installing all dev/Android npm dependencies (-ForceInstall)..."
     Invoke-Checked -FilePath "npm" -Arguments (@("install", "-D", "--no-audit", "--no-fund") + $requiredDev)
     Write-Ok "npm dependencies installed"
 } else {
-    Write-Info "Skipping npm install (-SkipInstall specified and node_modules exists)"
+    $missingRuntime = @($requiredRuntime | Where-Object { -not (Test-NpmPackageInstalled -PackageSpec $_) })
+    $missingDev = @($requiredDev | Where-Object { -not (Test-NpmPackageInstalled -PackageSpec $_) })
+
+    if ($missingRuntime.Count -eq 0 -and $missingDev.Count -eq 0) {
+        Write-Ok "All required npm dependencies are already installed (skipping npm install)"
+    } else {
+        if ($missingRuntime.Count -gt 0) {
+            Write-Info "Installing missing runtime npm dependencies ($($missingRuntime -join ', '))..."
+            Invoke-Checked -FilePath "npm" -Arguments (@("install", "--no-audit", "--no-fund") + $missingRuntime)
+        }
+        if ($missingDev.Count -gt 0) {
+            Write-Info "Installing missing dev/Android npm dependencies ($($missingDev -join ', '))..."
+            Invoke-Checked -FilePath "npm" -Arguments (@("install", "-D", "--no-audit", "--no-fund") + $missingDev)
+        }
+        Write-Ok "Missing npm dependencies installed"
+    }
 }
 
 # ============================================================================
@@ -427,7 +518,7 @@ $prevEap = $ErrorActionPreference
 $ErrorActionPreference = "Continue"
 Push-Location $ProjectRoot
 try {
-    & npx tsc --noEmit
+    & npx --no-install tsc --noEmit
     if ($LASTEXITCODE -ne 0) {
         Write-WarnMsg "TypeScript reported type warnings/errors (continuing with esbuild bundle)."
     } else {
@@ -446,7 +537,7 @@ New-Item -ItemType Directory -Force -Path (Join-Path $wwwDir "dist") | Out-Null
 
 Write-Info "Bundling src/main.ts + Phaser into www/dist/bundle.js..."
 Invoke-Checked -FilePath "npx" -Arguments @(
-    "esbuild", "src/main.ts",
+    "--no-install", "esbuild", "src/main.ts",
     "--bundle", "--minify",
     "--outfile=www/dist/bundle.js",
     "--target=es2020"
@@ -489,17 +580,21 @@ if (-not (Test-Path $capConfigPath) -and -not (Test-Path $capConfigTsPath)) {
 "@
     Write-Utf8NoBom -Path $capConfigPath -Content $capJson
     Write-Ok "Created capacitor.config.json"
+} else {
+    Write-Ok "Using existing Capacitor config"
 }
 
 $androidDir = Join-Path $ProjectRoot "android"
 if (-not (Test-Path $androidDir)) {
     Write-Info "Adding Capacitor Android platform..."
-    Invoke-Checked -FilePath "npx" -Arguments @("cap", "add", "android")
+    Invoke-Checked -FilePath "npx" -Arguments @("--no-install", "cap", "add", "android")
     Write-Ok "Created android/ project"
+} else {
+    Write-Ok "Using existing android/ project"
 }
 
 Write-Info "Syncing www/ assets to android/..."
-Invoke-Checked -FilePath "npx" -Arguments @("cap", "sync", "android")
+Invoke-Checked -FilePath "npx" -Arguments @("--no-install", "cap", "sync", "android")
 
 Ensure-TargetSdkPackages -AndroidDir $androidDir
 

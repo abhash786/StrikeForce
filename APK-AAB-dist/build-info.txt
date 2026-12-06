@@ -1,0 +1,13 @@
+App Name     : StrikeForce
+App ID       : com.strikeforce.game
+Version      : 1.0.0 (versionCode 1)
+Built At     : 2026-12-06 11:20:39 +05:30
+Keystore     : C:\Users\ABhash\.android\strikeforce-upload.jks
+Key Alias    : strikeforce
+Output Files :
+  - D:\AB-Git\StrikeForce\AB-dist\StrikeForce-v1.0.0-debug.apk
+  - D:\AB-Git\StrikeForce\AB-dist\StrikeForce-v1.0.0-release.apk
+  - D:\AB-Git\StrikeForce\AB-dist\StrikeForce-v1.0.0-release.aab
+
+Install Debug APK via USB:
+  adb install -r "D:\AB-Git\StrikeForce\AB-dist\StrikeForce-v1.0.0-debug.apk"
