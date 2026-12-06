@@ -368,7 +368,13 @@ export class ProjectileManager {
     y: number,
     vx: number,
     vy: number,
-    texture: 'proj_enemy' | 'proj_enemy_big' | 'proj_acid' | 'proj_dragon_flame' | 'proj_dragon_fireball' = 'proj_enemy',
+    texture:
+      | 'proj_enemy'
+      | 'proj_enemy_big'
+      | 'proj_acid'
+      | 'proj_dragon_flame'
+      | 'proj_dragon_fireball'
+      | 'proj_boss_bomb' = 'proj_enemy',
     gravityY = 0,
   ): Phaser.Physics.Arcade.Sprite {
     const bullet = this.enemyBullets.create(x, y, texture) as Phaser.Physics.Arcade.Sprite;
@@ -378,10 +384,21 @@ export class ProjectileManager {
     body.setGravityY(gravityY);
     body.setVelocity(vx, vy);
     const size =
-      texture === 'proj_dragon_fireball' ? 12 : texture === 'proj_dragon_flame' ? 10 : texture === 'proj_enemy_big' ? 10 : 6;
+      texture === 'proj_boss_bomb'
+        ? 14
+        : texture === 'proj_dragon_fireball'
+          ? 12
+          : texture === 'proj_dragon_flame'
+            ? 10
+            : texture === 'proj_enemy_big'
+              ? 10
+              : 6;
     body.setSize(size, size, true);
     if (texture === 'proj_dragon_flame') {
       bullet.setRotation(Math.atan2(vy, vx));
+    }
+    if (texture === 'proj_boss_bomb') {
+      bullet.setData('isBossBomb', true);
     }
     bullet.setData('born', this.scene.time.now);
     return bullet;
@@ -393,15 +410,19 @@ export class ProjectileManager {
     camRight: number,
     targets: Targetable[],
     onBombFuseExpire?: (bomb: Phaser.Physics.Arcade.Sprite) => void,
+    camTop = 0,
+    camBottom = 450,
   ): void {
     const now = this.scene.time.now;
-    const minX = camLeft - 120;
+    const minX = camLeft - 140;
     const maxX = camRight + 160;
+    const minY = camTop - 130;
+    const maxY = camBottom + 130;
 
     this.playerBullets.getChildren().forEach((obj) => {
       const b = obj as Phaser.Physics.Arcade.Sprite;
       if (!b.active) return;
-      if (b.x < minX || b.x > maxX || b.y < -80 || b.y > 520 || now - (b.getData('born') as number) > 2200) {
+      if (b.x < minX || b.x > maxX || b.y < minY || b.y > maxY || now - (b.getData('born') as number) > 2200) {
         b.destroy();
         return;
       }
@@ -437,7 +458,7 @@ export class ProjectileManager {
       bomb.rotation += dt * 11;
       const born = (bomb.getData('born') as number) || now;
       const fuseMs = (bomb.getData('fuseMs') as number) || 1050;
-      if (now - born >= fuseMs || bomb.y > 470) {
+      if (now - born >= fuseMs || bomb.y > camBottom + 45) {
         if (onBombFuseExpire) {
           onBombFuseExpire(bomb);
         } else {
@@ -449,7 +470,20 @@ export class ProjectileManager {
     this.enemyBullets.getChildren().forEach((obj) => {
       const b = obj as Phaser.Physics.Arcade.Sprite;
       if (!b.active) return;
-      if (b.x < minX || b.x > maxX || b.y < -90 || b.y > 520 || now - (b.getData('born') as number) > 5000) {
+      if (b.getData('isBossBomb')) {
+        b.rotation += dt * 8;
+        if (b.y >= 394 || now - (b.getData('born') as number) > 2200) {
+          // Detonate arcing boss bomb into twin ground shockwave bolts
+          const bx = b.x;
+          const by = Math.min(392, b.y);
+          b.destroy();
+          this.spawnHitSparks(bx, by, 0xf97316, 10, true);
+          this.spawnEnemyBullet(bx - 6, by - 8, -195, -45, 'proj_enemy');
+          this.spawnEnemyBullet(bx + 6, by - 8, 195, -45, 'proj_enemy');
+          return;
+        }
+      }
+      if (b.x < minX || b.x > maxX || b.y < minY - 40 || b.y > maxY + 40 || now - (b.getData('born') as number) > 5000) {
         b.destroy();
       }
     });

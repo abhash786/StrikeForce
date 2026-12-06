@@ -2,19 +2,100 @@
 
 **Neon Vanguard** is a 2D run-and-gun action game built with **TypeScript** and **Phaser 4 (`4.2.1`)**, featuring 8 stages, 8 bosses, multiple visual themes, physical gamepad support, and built-in mobile touch controls (`RetroController` / Pillowfort touch-gamepad fallback).
 
-> **Important Repository Note:**  
-> This repository currently contains the TypeScript game source ([`src/`](src)), [`index.html`](index.html), [`assets/`](assets), and [`pillowfort/`](pillowfort) type definitions. It does **not** yet include `package.json`, `tsconfig.json`, the compiled `dist/bundle.js`, or an `android/` wrapper project. Follow the steps below on Windows to install dependencies, build the bundle, run locally, and package an Android **APK** or Play Store **AAB**.
+> **Repository Status:**  
+> This repository contains the TypeScript game source ([`src/`](src)), [`index.html`](index.html), [`manifest.webmanifest`](manifest.webmanifest), [`assets/`](assets), prebuilt web bundle ([`dist/bundle.js`](dist/bundle.js)), and [`pillowfort/`](pillowfort) type definitions. It does **not** include `node_modules` or a native `android/` wrapper by default — [`build-android.ps1`](build-android.ps1) automates all setup and Android packaging on Windows.
+
+---
+
+## Quick Automated Build (Windows PowerShell)
+
+[`build-android.ps1`](build-android.ps1) is a self-contained Windows PowerShell script designed to work even on a **fresh Windows 10/11 machine** (with internet access).
+
+### Run on Any Windows Laptop
+```powershell
+powershell -ExecutionPolicy Bypass -File .\build-android.ps1
+```
+
+### Common Commands
+```powershell
+# 1. First-time full setup & build (debug APK, release APK, Play Store AAB -> AB-dist/)
+powershell -ExecutionPolicy Bypass -File .\build-android.ps1
+
+# 2. Fast rebuild after code/asset edits (skips npm install if node_modules exists)
+powershell -ExecutionPolicy Bypass -File .\build-android.ps1 -SkipInstall
+
+# 3. Clean Gradle rebuild
+powershell -ExecutionPolicy Bypass -File .\build-android.ps1 -Clean
+
+# 4. Play Store production release with your own keystore & version bump
+powershell -ExecutionPolicy Bypass -File .\build-android.ps1 `
+  -VersionName "1.0.1" `
+  -VersionCode 2 `
+  -KeystorePath "C:\keys\strikeforce-upload.jks" `
+  -KeyAlias "strikeforce" `
+  -StorePass "<store-password>" `
+  -KeyPass "<key-password>"
+
+# 5. Install the generated debug APK directly onto a USB-connected Android phone
+adb install -r .\AB-dist\StrikeForce-v1.0.0-debug.apk
+```
+
+### What `build-android.ps1` Automates
+1. **Windows Dependencies:** Detects or auto-installs **Node.js LTS** (`winget`), **JDK 17–21** (uses Android Studio JBR or installs Temurin JDK 17 via `winget`), and **Android SDK** (uses existing `ANDROID_HOME` or downloads Android Command Line Tools, accepts SDK licenses, and installs `platform-tools` + target SDK platform).
+2. **Project & npm Setup:** Creates `package.json` and `tsconfig.json` if missing, and installs `phaser@4.2.1`, `@capacitor/core`, `typescript`, `esbuild`, `@capacitor/cli`, and `@capacitor/android`.
+3. **Offline Web Build (`www/`):** Runs `tsc --noEmit`, bundles `src/main.ts` + Phaser into `www/dist/bundle.js`, copies `assets/` and `manifest.webmanifest`, and removes external CDN `<script>` tags from `www/index.html` so the Android app runs 100% offline.
+4. **Capacitor Android Setup (`android/`):** Creates `capacitor.config.json` and `android/` if missing, runs `npx cap sync android`, writes `android/local.properties`, and configures `sensorLandscape` orientation in `AndroidManifest.xml`.
+5. **Release Keystore & Signing:** Generates a PKCS12 `.jks` keystore if missing (default: `%USERPROFILE%\.android\strikeforce-upload.jks`), writes `android/keystore.properties` (git-ignored), and injects `signingConfigs.release` into `android/app/build.gradle`.
+6. **APK & AAB Packaging (`AB-dist/`):** Runs `gradlew.bat assembleDebug assembleRelease bundleRelease` and copies all deliverables into `AB-dist/`:
+   - `AB-dist\StrikeForce-v<VersionName>-debug.apk` — Direct testing / USB sideload APK
+   - `AB-dist\StrikeForce-v<VersionName>-release.apk` — Signed release APK for direct distribution
+   - `AB-dist\StrikeForce-v<VersionName>-release.aab` — Signed Android App Bundle for Google Play Console
+   - `AB-dist\build-info.txt` — Version, App ID, keystore reference, and `adb install` command
+
+### Script Parameters
+| Parameter | Default | Description |
+| --- | --- | --- |
+| `-AppName` | `"StrikeForce"` | Display app name and output file prefix |
+| `-AppId` | `"com.strikeforce.game"` | Android `applicationId` / package name |
+| `-VersionName` | `"1.0.0"` | Android `versionName` and artifact filename tag |
+| `-VersionCode` | `1` | Integer Android `versionCode` (must increment for each Play Store upload) |
+| `-OutputDir` | `"AB-dist"` | Output folder for packaged APK, AAB, and `build-info.txt` |
+| `-KeystorePath` | `"$env:USERPROFILE\.android\strikeforce-upload.jks"` | Path to upload/release `.jks` keystore (created if missing) |
+| `-KeyAlias` | `"strikeforce"` | Key alias inside the keystore |
+| `-StorePass` | `"StrikeForce#2026"` | Keystore password (override for production Play Store releases) |
+| `-KeyPass` | *(same as `-StorePass`)* | Key password |
+| `-SkipInstall` | `$false` | Skips `npm install` when `node_modules/` already exists |
+| `-Clean` | `$false` | Runs Gradle `clean` before building APK and AAB |
 
 ---
 
 ## Table of Contents
 
+0. [Tech Stack & Module Breakdown](#tech-stack--module-breakdown)
 1. [All Required Dependencies (Windows)](#1-all-required-dependencies-windows)
 2. [Build & Run Locally on Windows](#2-build--run-locally-on-windows)
 3. [Wrap for Android with Capacitor](#3-wrap-for-android-with-capacitor)
 4. [Generate a Direct APK File](#4-generate-a-direct-apk-file)
 5. [Generate a Signed AAB for Google Play Store](#5-generate-a-signed-aab-for-google-play-store)
 6. [Troubleshooting on Windows](#6-troubleshooting-on-windows)
+
+---
+
+## Tech Stack & Module Breakdown
+
+| Layer / Feature | Technology & Version | Where It Is Used (Modules / Files) |
+| --- | --- | --- |
+| **Language & Typing** | **TypeScript** (`ES2020` target, `typescript@^5.x`) | All game modules in [`src/`](src) (`main.ts`, `types.ts`, `platform.ts`, `scenes/`, `entities/`, `graphics/`, `audio/`, `data/`, `input/`, `ui/`) |
+| **Game Engine & Renderer** | **Phaser `4.2.1`** (`Phaser.AUTO` WebGL/Canvas, `Phaser.Scale.RESIZE`) | Engine setup & tile-sprite hardware repeat patch in [`src/main.ts`](src/main.ts); scene lifecycle across [`BootScene.ts`](src/scenes/BootScene.ts), [`SplashScene.ts`](src/scenes/SplashScene.ts), [`TitleScene.ts`](src/scenes/TitleScene.ts), [`GameScene.ts`](src/scenes/GameScene.ts) |
+| **2D Physics & Combat** | **Phaser Arcade Physics** (`gravity.y = 980`) | Player movement/platforms, enemies, mini-bosses, 8 stage bosses, and projectiles in [`Player.ts`](src/entities/Player.ts), [`EnemyManager.ts`](src/entities/EnemyManager.ts), [`MiniBoss.ts`](src/entities/MiniBoss.ts), [`BossManager.ts`](src/entities/BossManager.ts), [`ProjectileManager.ts`](src/entities/ProjectileManager.ts) |
+| **Procedural Textures & Art** | **HTML5 Canvas 2D API** (`CanvasRenderingContext2D`) + PNG spritesheets & parallax layers | Runtime themed tiles/powerups/particles in [`PixelAtlas.ts`](src/graphics/PixelAtlas.ts); theme configs in [`themes.ts`](src/data/themes.ts) & [`ThemeModal.ts`](src/ui/ThemeModal.ts); static art in [`assets/sprites/`](assets/sprites), [`assets/backgrounds/`](assets/backgrounds), [`assets/ui/`](assets/ui) |
+| **Audio & Soundtrack** | **Web Audio API** (`AudioContext`, `DynamicsCompressorNode`) + **HTML5 Audio** (`.mp3`) | Procedural SFX/weapon buffer synthesis and looping BGM playback (`bgm_title.mp3`, `bgm_stage.mp3`, `bgm_boss.mp3`) in [`SoundManager.ts`](src/audio/SoundManager.ts) & [`assets/audio/`](assets/audio) |
+| **Stage & Game Data** | **TypeScript Data Configs** | 8 sector layouts, hazards, bridges, ambushes, and difficulty/weapon definitions in [`stages.ts`](src/data/stages.ts) & [`types.ts`](src/types.ts) |
+| **Controls & Input** | **Phaser Keyboard/Multi-Touch** (`activePointers: 4`), **W3C Gamepad API**, **DOM Touch Overlay**, **Pillowfort Touch Gamepad SDK `v1`** | Keyboard/pointer aiming in [`Player.ts`](src/entities/Player.ts); USB/Bluetooth controller polling in [`GamepadManager.ts`](src/input/GamepadManager.ts); built-in mobile D-pad/buttons in [`RetroController.ts`](src/ui/RetroController.ts); Pillowfort overlay types in [`pillowfort/gamepad.d.ts`](pillowfort/gamepad.d.ts) |
+| **Save / Persistence** | **Web Storage API (`localStorage` + in-memory fallback)** & **Pillowfort Storage SDK `v1`** | Progress, high scores, cleared stages, mute & theme state in [`platform.ts`](src/platform.ts) & [`pillowfort/storage.d.ts`](pillowfort/storage.d.ts) |
+| **UI Shell, Font & PWA** | **HTML5 / CSS3** (`100dvh`), **Silkscreen TTF** (SIL OFL 1.1), **Web App Manifest** | Viewport/shell in [`index.html`](index.html); pixel font in [`assets/fonts/`](assets/fonts); install/icon metadata in [`manifest.webmanifest`](manifest.webmanifest) & [`assets/icons/`](assets/icons) |
+| **Bundler & Build Tooling** | **esbuild** (`es2020`, IIFE bundle) & **Node.js / npm** (18/20+ LTS) | Compiles `src/main.ts` into [`dist/bundle.js`](dist/bundle.js) (or `www/dist/bundle.js` with Phaser bundled for offline Android) |
+| **Android Packaging** | **Capacitor** (`@capacitor/core`, `@capacitor/cli`, `@capacitor/android`), **Android Gradle Plugin**, **JDK 17–21**, **Android SDK** (`platform-tools`, `cmdline-tools`) | Automated by [`build-android.ps1`](build-android.ps1) to wrap `www/` into `android/`, sign with `keytool` (PKCS12 `.jks`), and build `.apk` & `.aab` into `AB-dist/` |
 
 ---
 

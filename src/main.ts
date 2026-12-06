@@ -2,12 +2,13 @@ import Phaser from 'phaser';
 import { BootScene, sharedProgress } from './scenes/BootScene';
 import { SplashScene } from './scenes/SplashScene';
 import { TitleScene } from './scenes/TitleScene';
+import { StageTransitionScene } from './scenes/StageTransitionScene';
 import { GameScene } from './scenes/GameScene';
 import { DIFFICULTY_MODES, DifficultyMode, GameHandle, ThemeId } from './types';
 import { retroController } from './ui/RetroController';
 import { gamepadManager } from './input/GamepadManager';
 import { normalizeThemeId } from './data/themes';
-import { saveProgress } from './platform';
+import { saveProgress, TOTAL_STAGES } from './platform';
 
 function enableTileSpriteHardwareRepeat(game: Phaser.Game): void {
   const renderer = game.renderer as unknown as {
@@ -74,7 +75,7 @@ function createGame(): void {
         enableTileSpriteHardwareRepeat(game);
       },
     },
-    scene: [BootScene, SplashScene, TitleScene, GameScene],
+    scene: [BootScene, SplashScene, TitleScene, StageTransitionScene, GameScene],
   };
 
   const phaserGame = new Phaser.Game(config);
@@ -137,9 +138,10 @@ function createGame(): void {
       }
     },
     startStage(stageNum: number, difficulty: DifficultyMode = 'normal') {
-      const clamped = Math.min(8, Math.max(1, Math.floor(stageNum)));
+      const clamped = Math.min(TOTAL_STAGES, Math.max(1, Math.floor(stageNum)));
       phaserGame.scene.stop('SplashScene');
       phaserGame.scene.stop('TitleScene');
+      phaserGame.scene.stop('StageTransitionScene');
       phaserGame.scene.start('GameScene', {
         stageId: clamped,
         difficulty,
@@ -155,6 +157,7 @@ function createGame(): void {
     startBossRush(difficulty: DifficultyMode = 'normal') {
       phaserGame.scene.stop('SplashScene');
       phaserGame.scene.stop('TitleScene');
+      phaserGame.scene.stop('StageTransitionScene');
       phaserGame.scene.start('GameScene', {
         stageId: 1,
         difficulty,

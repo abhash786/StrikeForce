@@ -65,7 +65,7 @@ export class MiniBossManager {
       valkyrie: 0.42,
     };
     const spawnX = arenaRight - 110;
-    const spawnY = def.kind === 'juggernaut' ? groundY : 196;
+    const spawnY = def.kind === 'juggernaut' ? groundY : groundY - 190;
 
     const sp = this.hitGroup.create(spawnX, spawnY, texMap[def.kind]) as Phaser.Physics.Arcade.Sprite;
     sp.setOrigin(0.5, def.kind === 'juggernaut' ? 1 : 0.5);
@@ -170,7 +170,7 @@ export class MiniBossManager {
       }
     } else if (this.kind === 'interceptor') {
       sp.x = centerX + Math.sin(this.elapsed * 1.4) * Math.min(200, (maxX - minX) * 0.45);
-      sp.y = 166 + Math.cos(this.elapsed * 2.5) * 36;
+      sp.y = this.baseGroundY - 220 + Math.cos(this.elapsed * 2.5) * 36;
       sp.setFlipX(playerX < sp.x);
 
       if (this.attackTimer <= 0) {
@@ -199,7 +199,7 @@ export class MiniBossManager {
     } else {
       // Valkyrie exosuit commander
       sp.x = centerX + Math.cos(this.elapsed * 1.75) * Math.min(210, (maxX - minX) * 0.46);
-      sp.y = 214 + Math.sin(this.elapsed * 3.1) * 52;
+      sp.y = this.baseGroundY - 180 + Math.sin(this.elapsed * 3.1) * 52;
       sp.setFlipX(playerX < sp.x);
 
       if (this.attackTimer <= 0) {

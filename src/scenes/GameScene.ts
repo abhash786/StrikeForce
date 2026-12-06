@@ -132,6 +132,7 @@ export class GameScene extends Phaser.Scene {
   private isVictory = false;
   private camLockedLeft = 0;
   private camLockedRight = 0;
+  private miniBossCenterY = 230;
   private windTimer = 0;
   private windActive = false;
   private standingMovingPlat: MovingPlatRuntime | null = null;
@@ -196,6 +197,7 @@ export class GameScene extends Phaser.Scene {
     this.isVictory = false;
     this.camLockedLeft = 0;
     this.camLockedRight = 0;
+    this.miniBossCenterY = 230;
     this.groundFillRects = [];
     this.themeSceneryObjects = [];
     this.movingPlatforms = [];
@@ -220,16 +222,17 @@ export class GameScene extends Phaser.Scene {
   public create(): void {
     setTouchControls(true);
     soundManager.unlock();
-    soundManager.playBgm('stage');
+    soundManager.playBgm(this.stage.bgmTrack, this.stage.musicRate);
     ensureThemeStageTextures(this, this.activeTheme);
     const theme = VISUAL_THEMES[this.activeTheme];
+    const isVertical = this.stage.direction === 'vertical';
 
     this.physics.world.isPaused = false;
-    this.physics.world.setBounds(0, -160, this.stage.length, 680);
+    this.physics.world.setBounds(0, -160, this.stage.length, this.stage.worldHeight + 220);
 
-    // Rich illustrated seamless horizontal stage background + theme sky + theme parallax + contrast dimmer
+    // Rich illustrated seamless stage background + theme sky + theme parallax + contrast dimmer
     this.farBg = this.add
-      .tileSprite(0, 0, 2048, 1024, `bg_stage_${this.stageId}`)
+      .tileSprite(0, 0, 2048, 1024, this.stage.bgKey)
       .setOrigin(0, 0)
       .setDepth(0)
       .setScrollFactor(0)
@@ -247,11 +250,15 @@ export class GameScene extends Phaser.Scene {
       .circle(420, 148, 20, theme.accent, 0.32)
       .setDepth(1)
       .setScrollFactor(0);
+    const isNaturalBiome =
+      this.stage.motif === 'jungle' || this.stage.motif === 'waterfall' || this.stage.motif === 'highlands';
     this.themeMidBg = this.add
       .tileSprite(0, 0, 2048, 1024, theme.parallaxKey)
       .setOrigin(0, 0)
       .setDepth(2)
-      .setScrollFactor(0);
+      .setScrollFactor(0)
+      .setVisible(!(isNaturalBiome && this.activeTheme === 'neon_cyber'))
+      .setAlpha(isNaturalBiome ? 0.45 : 1);
     this.bgDimmer = this.add
       .rectangle(0, 0, 2048, 1024, theme.atmosColor, theme.atmosAlpha)
       .setOrigin(0, 0)
@@ -271,8 +278,9 @@ export class GameScene extends Phaser.Scene {
 
     // Entities
     this.projectiles = new ProjectileManager(this, this.activeTheme);
-    const spawnX = this.bossRush ? this.stage.arenaX + 96 : 100;
-    this.player = new Player(this, spawnX, 396, this.projectiles, this.activeTheme);
+    const spawnX = this.bossRush ? this.stage.arenaX + 96 : (this.stage.spawnX ?? 100);
+    const spawnY = this.bossRush ? 396 : (this.stage.spawnY ?? this.stage.groundSegments[0]?.y ?? 396);
+    this.player = new Player(this, spawnX, spawnY, this.projectiles, this.activeTheme);
     this.player.weapon = this.initWeapon;
     this.player.weaponLevel = this.initWeaponLevel;
     this.player.bombs = Phaser.Math.Clamp(this.initBombs, 0, this.player.maxBombs);
@@ -282,10 +290,9 @@ export class GameScene extends Phaser.Scene {
 
     this.enemies = new EnemyManager(this, this.projectiles);
     if (this.bossRush) {
-      this.enemies.loadStageSpawns([], []);
+      this.enemies.loadStageSpawns([], [], false);
     } else {
-      this.enemies.loadStageSpawns(this.stage.enemies, this.stage.supplyPods ?? []);
-      // Strictly ONE bomb pickup per stage
+      this.enemies.loadStageSpawns(this.stage.enemies, this.stage.supplyPods ?? [], isVertical);
       if (this.stage.bombPickup) {
         const bp = this.stage.bombPickup;
         const pu = this.enemies.powerups.create(bp.x, bp.y, 'powerup_M') as Phaser.Physics.Arcade.Sprite;
@@ -346,9 +353,10 @@ export class GameScene extends Phaser.Scene {
         }
       },
       (playerObj, platObj) => {
-        if (this.time.now < this.player.dropThroughUntil) return false;
-        const pBody = (playerObj as Phaser.Physics.Arcade.Sprite).body as Phaser.Physics.Arcade.Body;
         const platBody = (platObj as Phaser.Physics.Arcade.Image).body as Phaser.Physics.Arcade.Body;
+        const pBody = (playerObj as Phaser.Physics.Arcade.Sprite).body as Phaser.Physics.Arcade.Body;
+        const lockedArenaDeck = isVertical && this.bossTriggered && platBody.y >= 390 && platBody.y <= 410;
+        if (!lockedArenaDeck && this.time.now < this.player.dropThroughUntil) return false;
         return pBody.velocity.y >= 0 && pBody.prev.y + pBody.height <= platBody.y + 12;
       },
     );
@@ -436,9 +444,10 @@ export class GameScene extends Phaser.Scene {
     this.updateCameraZoomAndLayout();
     if (this.bossRush) {
       this.triggerBossEncounter();
-      this.showBanner(`BOSS RUSH ${this.stage.id}/8`, this.stage.bossName, '#facc15', 2200);
+      this.showBanner(`BOSS RUSH ${this.stage.id}/${STAGES.length}`, this.stage.bossName, '#facc15', 2200);
     } else {
-      this.showBanner(`STAGE ${this.stage.id}: ${this.stage.name}`, this.stage.subtitle, this.stage.palette.accentHex, 2400);
+      const sub = isVertical ? `${this.stage.subtitle} (CLIMB UPWARD)` : this.stage.subtitle;
+      this.showBanner(`STAGE ${this.stage.id}: ${this.stage.name}`, sub, this.stage.palette.accentHex, 2400);
     }
 
     const escKey = this.input.keyboard?.addKey(Phaser.Input.Keyboard.KeyCodes.ESC);
@@ -795,6 +804,11 @@ export class GameScene extends Phaser.Scene {
       skytrain: 0xfef3c7,
       quantum: 0xc084fc,
       citadel: 0xef4444,
+      jungle: 0x4ade80,
+      waterfall: 0x67e8f9,
+      highlands: 0xfbbf24,
+      fortress: 0xf97316,
+      compound: 0xf43f5e,
     };
     return colorMap[motif];
   }
@@ -828,7 +842,6 @@ export class GameScene extends Phaser.Scene {
     const theme = VISUAL_THEMES[this.activeTheme];
 
     if (this.activeTheme === 'solaris_desert') {
-      // Solar relay towers & drifted amber sand mounds along ground segments
       this.stage.groundSegments.forEach((seg) => {
         for (let x = seg.x + 80; x < seg.x + seg.w - 60; x += 260) {
           const mound = this.add.ellipse(x, seg.y + 1, 68, 12, 0xd97706, 0.48).setDepth(8);
@@ -838,7 +851,6 @@ export class GameScene extends Phaser.Scene {
         }
       });
     } else if (this.activeTheme === 'cryo_void') {
-      // Glacial frost spires along ground ledges & crystal icicles under platforms
       this.stage.groundSegments.forEach((seg) => {
         for (let x = seg.x + 64; x < seg.x + seg.w - 48; x += 240) {
           const spire = this.add
@@ -859,7 +871,6 @@ export class GameScene extends Phaser.Scene {
         }
       });
     } else if (this.activeTheme === 'crimson_foundry') {
-      // Blast-furnace heat vents & red-alert strobe pylons
       this.stage.groundSegments.forEach((seg) => {
         for (let x = seg.x + 96; x < seg.x + seg.w - 64; x += 260) {
           const stack = this.add.rectangle(x, seg.y - 30, 12, 60, 0x27272a, 0.75).setDepth(5);
@@ -869,7 +880,6 @@ export class GameScene extends Phaser.Scene {
         }
       });
     } else {
-      // Neon Cyber holographic data pylons along sector ground
       this.stage.groundSegments.forEach((seg) => {
         for (let x = seg.x + 110; x < seg.x + seg.w - 70; x += 300) {
           const pylon = this.add.rectangle(x, seg.y - 28, 6, 56, 0x0f172a, 0.78).setStrokeStyle(1, theme.accent).setDepth(5);
@@ -882,21 +892,34 @@ export class GameScene extends Phaser.Scene {
 
   private buildStageEnvironment(): void {
     const motif = this.stage.motif;
+    const isVert = this.stage.direction === 'vertical';
 
     if (motif === 'elevator') {
-      for (let x = 160; x < this.stage.length; x += 280) {
-        this.add.rectangle(x, 120, 4, 340, 0x334155, 0.6).setDepth(3);
-        const beacon = this.add.rectangle(x, 110 + (x % 90), 8, 12, 0x22d3ee, 0.7).setDepth(4);
-        this.pulsingProps.push({ obj: beacon, baseAlpha: 0.65, speed: 2.2, offset: x * 0.01 });
+      if (isVert) {
+        for (let y = 120; y < this.stage.worldHeight; y += 260) {
+          const beacon = this.add.rectangle(36, y, 8, 16, 0x22d3ee, 0.7).setDepth(4);
+          const beaconR = this.add.rectangle(this.stage.length - 36, y, 8, 16, 0x22d3ee, 0.7).setDepth(4);
+          this.pulsingProps.push({ obj: beacon, baseAlpha: 0.65, speed: 2.4, offset: y * 0.01 });
+          this.pulsingProps.push({ obj: beaconR, baseAlpha: 0.65, speed: 2.4, offset: y * 0.01 });
+        }
+      } else {
+        for (let x = 160; x < this.stage.length; x += 280) {
+          this.add.rectangle(x, 120, 4, 340, 0x334155, 0.6).setDepth(3);
+          const beacon = this.add.rectangle(x, 110 + (x % 90), 8, 12, 0x22d3ee, 0.7).setDepth(4);
+          this.pulsingProps.push({ obj: beacon, baseAlpha: 0.65, speed: 2.2, offset: x * 0.01 });
+        }
       }
-    } else if (motif === 'towers') {
-      for (let x = 220; x < this.stage.length; x += 420) {
-        const col = x % 840 === 220 ? 0x38bdf8 : 0xe879f9;
+    } else if (motif === 'towers' || motif === 'fortress') {
+      const span = isVert ? this.stage.worldHeight : this.stage.length;
+      for (let pos = 220; pos < span; pos += 420) {
+        const col = motif === 'fortress' ? 0xf97316 : pos % 840 === 220 ? 0x38bdf8 : 0xe879f9;
+        const bx = isVert ? (pos % 840 === 220 ? 120 : 680) : pos;
+        const by = isVert ? pos : 420;
         const beam = this.add
-          .triangle(x, 420, 0, 0, -48, -460, 48, -460, col, 0.14)
+          .triangle(bx, by, 0, 0, -48, -460, 48, -460, col, 0.14)
           .setOrigin(0.5, 1)
           .setDepth(3);
-        this.searchlights.push({ shape: beam, baseRot: (x % 3 - 1) * 0.2, speed: 0.85, amp: 0.32 });
+        this.searchlights.push({ shape: beam, baseRot: ((pos % 3) - 1) * 0.2, speed: 0.85, amp: 0.32 });
       }
     } else if (motif === 'storm') {
       for (let x = 190; x < this.stage.length; x += 320) {
@@ -909,6 +932,21 @@ export class GameScene extends Phaser.Scene {
         const conduit = this.add.rectangle(x, 180, 6, 360, 0xa855f7, 0.22).setDepth(3);
         this.pulsingProps.push({ obj: conduit, baseAlpha: 0.25, speed: 2.0, offset: x * 0.015 });
       }
+    } else if (motif === 'jungle') {
+      for (let x = 140; x < this.stage.length; x += 220) {
+        const vine = this.add.rectangle(x, 0, 4, 96 + (x % 60), 0x15803d, 0.72).setOrigin(0.5, 0).setDepth(4);
+        this.swayingVines.push({ rect: vine, baseAngle: 0, speed: 1.2 + (x % 3) * 0.3 });
+      }
+    } else if (motif === 'waterfall') {
+      for (let y = 180; y < this.stage.worldHeight; y += 300) {
+        const mist = this.add.rectangle(400, y, 680, 26, 0x67e8f9, 0.08).setDepth(3);
+        this.pulsingProps.push({ obj: mist, baseAlpha: 0.08, speed: 1.8, offset: y * 0.01 });
+      }
+    } else if (motif === 'compound') {
+      for (let x = 220; x < this.stage.length; x += 340) {
+        const strobe = this.add.rectangle(x, 96, 16, 10, 0xef4444, 0.65).setDepth(4);
+        this.pulsingProps.push({ obj: strobe, baseAlpha: 0.45, speed: 4.2, offset: x * 0.02 });
+      }
     }
   }
 
@@ -919,13 +957,13 @@ export class GameScene extends Phaser.Scene {
     const motif = this.stage.motif;
     const theme = VISUAL_THEMES[this.activeTheme];
     const kind = theme.weatherKind;
-    const count = kind === 'sandstorm' || kind === 'blizzard' || motif === 'skytrain' ? 28 : 22;
+    const count = kind === 'sandstorm' || kind === 'blizzard' || motif === 'skytrain' || motif === 'waterfall' ? 28 : 22;
     const baseColor = this.getStageParticleColor(motif);
     const color = this.activeTheme === 'neon_cyber' ? baseColor : theme.particleColor;
 
     for (let i = 0; i < count; i++) {
       const w = kind === 'sandstorm' || motif === 'skytrain' ? 18 + (i % 3) * 10 : kind === 'blizzard' ? 4 : 3;
-      const h = kind === 'sandstorm' || motif === 'skytrain' ? 2 : kind === 'blizzard' ? 4 : 3;
+      const h = kind === 'sandstorm' || motif === 'skytrain' ? 2 : kind === 'blizzard' || motif === 'waterfall' ? 6 : 3;
       const rect = this.add
         .rectangle(Math.random() * 1100, Math.random() * 480, w, h, color, kind === 'sandstorm' || motif === 'skytrain' ? 0.42 : 0.62)
         .setDepth(4)
@@ -945,15 +983,15 @@ export class GameScene extends Phaser.Scene {
         vx =
           motif === 'skytrain'
             ? -240 - Math.random() * 140
-            : motif === 'cryo' || motif === 'storm'
+            : motif === 'cryo' || motif === 'storm' || motif === 'highlands'
               ? -35 - Math.random() * 25
               : (Math.random() - 0.5) * 22;
         vy =
-          motif === 'foundry' || motif === 'quantum'
+          motif === 'foundry' || motif === 'quantum' || motif === 'fortress'
             ? -38 - Math.random() * 32
-            : motif === 'cryo'
-              ? 44 + Math.random() * 35
-              : motif === 'elevator'
+            : motif === 'cryo' || motif === 'waterfall'
+              ? 52 + Math.random() * 40
+              : motif === 'elevator' || motif === 'jungle'
                 ? -20 - Math.random() * 20
                 : 0;
       }
@@ -1120,22 +1158,28 @@ export class GameScene extends Phaser.Scene {
       }
     }
 
+    const isVertical = this.stage.direction === 'vertical';
+
     // Check Mid-Stage Mini-Boss & Squad Ambush trigger
-    if (
+    const miniBossReady =
       !this.bossRush &&
       this.stage.miniBoss &&
       !this.miniBossTriggered &&
       !this.bossTriggered &&
-      this.player.sprite.x >= this.stage.miniBoss.triggerX
-    ) {
+      (isVertical
+        ? this.stage.miniBoss.triggerY !== undefined && this.player.sprite.y <= this.stage.miniBoss.triggerY
+        : this.player.sprite.x >= this.stage.miniBoss.triggerX);
+
+    if (miniBossReady && this.stage.miniBoss) {
       this.miniBossTriggered = true;
       this.ambushTriggered = true;
       this.player.onHoverbike = false;
       const mb = this.stage.miniBoss;
-      const arenaLeft = Math.max(0, mb.triggerX - 200);
-      const arenaRight = Math.min(this.stage.arenaX - 120, arenaLeft + 740);
+      const arenaLeft = isVertical ? 0 : Math.max(0, mb.triggerX - 200);
+      const arenaRight = isVertical ? this.stage.length : Math.min(this.stage.arenaX - 120, arenaLeft + 740);
       const seg = this.stage.groundSegments.find((s) => mb.triggerX >= s.x && mb.triggerX <= s.x + s.w);
-      const groundY = seg ? seg.y : 396;
+      const groundY = isVertical ? (mb.triggerY ?? 1500) : seg ? seg.y : 396;
+      this.miniBossCenterY = isVertical ? groundY - 120 : 230;
       soundManager.bossWarning();
       this.showBanner(`MINI-BOSS // ${mb.name}`, mb.subtitle, '#f97316', 2400);
       this.miniBoss.spawn(mb, arenaLeft, arenaRight, groundY, (dx, dy) => {
@@ -1153,6 +1197,7 @@ export class GameScene extends Phaser.Scene {
       this.stage.ambush &&
       !this.ambushTriggered &&
       !this.bossTriggered &&
+      !isVertical &&
       this.player.sprite.x >= this.stage.ambush.triggerX
     ) {
       this.ambushTriggered = true;
@@ -1162,41 +1207,77 @@ export class GameScene extends Phaser.Scene {
     }
 
     // Check Boss Arena trigger
-    if (!this.bossTriggered && this.player.sprite.x >= this.stage.arenaX + 120) {
+    const bossReady = isVertical
+      ? this.player.sprite.y <= (this.stage.arenaY || 396) + 4
+      : this.player.sprite.x >= this.stage.arenaX + 120;
+    if (!this.bossTriggered && bossReady) {
       this.player.onHoverbike = false;
       this.triggerBossEncounter();
     }
 
-    // Camera scroll / clamp
+    // Camera scroll / clamp (Horizontal vs Vertical Climbing)
     const visW = cam.width / this.camZoom;
-    if (this.bossTriggered) {
-      const targetLeft = this.stage.arenaX;
-      this.camLockedLeft = targetLeft;
-      this.camLockedRight = Math.min(this.stage.length, targetLeft + 740);
-      const centerTargetX = (this.camLockedLeft + this.camLockedRight) * 0.5;
-      cam.scrollX = Phaser.Math.Linear(cam.scrollX, centerTargetX - cam.width * 0.5, Math.min(1, dt * 6));
-    } else if (this.miniBoss.active && !this.miniBoss.defeated) {
-      this.camLockedLeft = this.miniBoss.arenaLeft;
-      this.camLockedRight = this.miniBoss.arenaRight;
-      const centerTargetX = (this.camLockedLeft + this.camLockedRight) * 0.5;
-      cam.scrollX = Phaser.Math.Linear(cam.scrollX, centerTargetX - cam.width * 0.5, Math.min(1, dt * 6));
-    } else {
+    const visH = cam.height / this.camZoom;
+    if (isVertical) {
       this.camLockedLeft = 0;
-      const desiredScrollX = Phaser.Math.Clamp(
-        this.player.sprite.x - cam.width * 0.5 + (this.player.onHoverbike ? 130 : 80),
-        this.camLockedLeft - (cam.width - visW) * 0.5,
-        this.stage.length - visW - (cam.width - visW) * 0.5,
-      );
-      cam.scrollX = desiredScrollX;
       this.camLockedRight = this.stage.length;
-    }
-    cam.scrollY = 230 - cam.height * 0.5;
+      if (visW < this.stage.length) {
+        cam.scrollX = Phaser.Math.Clamp(
+          this.player.sprite.x - cam.width * 0.5,
+          -(cam.width - visW) * 0.5,
+          this.stage.length - visW - (cam.width - visW) * 0.5,
+        );
+      } else {
+        cam.scrollX = (this.stage.length - cam.width) * 0.5;
+      }
 
-    // Update seamless horizontal parallax
+      const minScrollY = 230 - cam.height * 0.5;
+      const maxScrollY = this.stage.worldHeight - 220 - cam.height * 0.5;
+      if (this.bossTriggered) {
+        cam.scrollY = Phaser.Math.Linear(cam.scrollY, minScrollY, Math.min(1, dt * 6));
+      } else if (this.miniBoss.active && !this.miniBoss.defeated) {
+        const targetY = Phaser.Math.Clamp(this.miniBossCenterY - cam.height * 0.5, minScrollY, maxScrollY);
+        cam.scrollY = Phaser.Math.Linear(cam.scrollY, targetY, Math.min(1, dt * 6));
+      } else {
+        const desiredY = Phaser.Math.Clamp(this.player.sprite.y - cam.height * 0.55, minScrollY, maxScrollY);
+        cam.scrollY = Phaser.Math.Linear(cam.scrollY, desiredY, Math.min(1, dt * 10));
+      }
+    } else {
+      if (this.bossTriggered) {
+        const targetLeft = this.stage.arenaX;
+        this.camLockedLeft = targetLeft;
+        this.camLockedRight = Math.min(this.stage.length, targetLeft + 740);
+        const centerTargetX = (this.camLockedLeft + this.camLockedRight) * 0.5;
+        cam.scrollX = Phaser.Math.Linear(cam.scrollX, centerTargetX - cam.width * 0.5, Math.min(1, dt * 6));
+      } else if (this.miniBoss.active && !this.miniBoss.defeated) {
+        this.camLockedLeft = this.miniBoss.arenaLeft;
+        this.camLockedRight = this.miniBoss.arenaRight;
+        const centerTargetX = (this.camLockedLeft + this.camLockedRight) * 0.5;
+        cam.scrollX = Phaser.Math.Linear(cam.scrollX, centerTargetX - cam.width * 0.5, Math.min(1, dt * 6));
+      } else {
+        this.camLockedLeft = 0;
+        const desiredScrollX = Phaser.Math.Clamp(
+          this.player.sprite.x - cam.width * 0.5 + (this.player.onHoverbike ? 130 : 80),
+          this.camLockedLeft - (cam.width - visW) * 0.5,
+          this.stage.length - visW - (cam.width - visW) * 0.5,
+        );
+        cam.scrollX = desiredScrollX;
+        this.camLockedRight = this.stage.length;
+      }
+      cam.scrollY = 230 - cam.height * 0.5;
+    }
+
+    // Update seamless parallax (horizontal & vertical)
     const camLeftWorld = cam.scrollX + (cam.width - visW) * 0.5;
     const camRightWorld = camLeftWorld + visW;
+    const camTopWorld = cam.scrollY + (cam.height - visH) * 0.5;
+    const camBottomWorld = camTopWorld + visH;
     this.farBg.tilePositionX = camLeftWorld * 0.25 + (this.stage.motif === 'skytrain' ? this.time.now * 0.035 : 0);
     this.themeMidBg.tilePositionX = camLeftWorld * 0.52 + (this.stage.motif === 'skytrain' ? this.time.now * 0.065 : 0);
+    if (isVertical) {
+      this.farBg.tilePositionY = camTopWorld * 0.24;
+      this.themeMidBg.tilePositionY = camTopWorld * 0.45;
+    }
 
     // Ambient particles
     this.ambientParticles.forEach((ap) => {
@@ -1212,15 +1293,26 @@ export class GameScene extends Phaser.Scene {
     const arenaLocked = this.bossTriggered || (this.miniBoss.active && !this.miniBoss.defeated);
     const minPlayX = arenaLocked ? this.camLockedLeft : 0;
     const maxPlayX = arenaLocked ? this.camLockedRight : this.stage.length;
-    this.player.update(dt, this.stage.frictionMultiplier, windPush, minPlayX, maxPlayX);
+    const safeYThreshold = isVertical ? this.stage.worldHeight - 25 : 425;
+    this.player.update(dt, this.stage.frictionMultiplier, windPush, minPlayX, maxPlayX, safeYThreshold);
 
     // Pitfall check (still kills hero even during 5s blinking invulnerability)
-    if (this.player.sprite.y > 465 && !this.stageCleared && !this.isGameOver && this.player.isControllable()) {
+    const pitY = isVertical ? this.stage.worldHeight + 45 : 465;
+    if (this.player.sprite.y > pitY && !this.stageCleared && !this.isGameOver && this.player.isControllable()) {
       this.damagePlayer(true);
     }
 
     // Update Enemies, Mini-Boss & Boss
-    this.enemies.update(dt, camLeftWorld, camRightWorld, this.player.sprite.x, this.player.sprite.y, this.boss.active);
+    this.enemies.update(
+      dt,
+      camLeftWorld,
+      camRightWorld,
+      this.player.sprite.x,
+      this.player.sprite.y,
+      this.boss.active,
+      camTopWorld,
+      camBottomWorld,
+    );
     this.miniBoss.update(dt, this.player.sprite.x, this.player.sprite.y);
     this.boss.update(dt, this.player.sprite.x, this.player.sprite.y);
     if (
@@ -1240,7 +1332,15 @@ export class GameScene extends Phaser.Scene {
       ...this.miniBoss.getTargets(),
       ...this.boss.getTargets(),
     ];
-    this.projectiles.update(dt, camLeftWorld, camRightWorld, targets, (bomb) => this.detonateBomb(bomb));
+    this.projectiles.update(
+      dt,
+      camLeftWorld,
+      camRightWorld,
+      targets,
+      (bomb) => this.detonateBomb(bomb),
+      camTopWorld,
+      camBottomWorld,
+    );
 
     this.refreshHUD();
     this.syncWindowState();
@@ -1249,14 +1349,20 @@ export class GameScene extends Phaser.Scene {
   private triggerBossEncounter(): void {
     this.bossTriggered = true;
     soundManager.bossWarning();
-    soundManager.playBgm('boss');
+    soundManager.playBgm('boss', 0.96 + (this.stageId % 5) * 0.025);
     if (!this.bossRush) {
       this.showBanner('WARNING // BOSS DETECTED', this.stage.bossName, '#ef4444', 2400);
     }
 
-    const arenaLeft = this.stage.arenaX;
-    const arenaRight = Math.min(this.stage.length, arenaLeft + 740);
-    this.boss.spawnBoss(this.stageId, this.stage.bossName, arenaLeft, arenaRight, () => this.onBossDefeated());
+    const isVertical = this.stage.direction === 'vertical';
+    const arenaLeft = isVertical ? 0 : this.stage.arenaX;
+    const arenaRight = isVertical ? this.stage.length : Math.min(this.stage.length, arenaLeft + 740);
+    this.boss.spawnBoss(this.stageId, this.stage.bossName, arenaLeft, arenaRight, this.stage.motif, {
+      onDefeated: () => this.onBossDefeated(),
+      onSpawnMinion: (def) => this.enemies.spawnBossMinion(def),
+      onCountMinions: () => this.enemies.countBossMinions(),
+      onClearMinions: () => this.enemies.clearBossMinions(),
+    });
     this.bossBarGroup.setVisible(true);
   }
 
@@ -1437,6 +1543,29 @@ export class GameScene extends Phaser.Scene {
   }
 
   private findSafeGroundSpot(): { x: number; y: number } {
+    if (this.stage.direction === 'vertical') {
+      const safeX = Phaser.Math.Clamp(this.player.getSafeX(0, this.stage.length), 48, this.stage.length - 48);
+      const safeY = this.player.getSafeY();
+      // Find nearest platform or bottom ground segment near safeY
+      let bestX = safeX;
+      let bestY = this.stage.worldHeight - 58;
+      let bestDist = Infinity;
+      const allSurfaces = [
+        ...this.stage.groundSegments.map((s) => ({ x: s.x, w: s.w, y: s.y })),
+        ...this.stage.platforms.map((p) => ({ x: p.x, w: p.w, y: p.y })),
+        ...this.stage.arenaPlatforms.map((p) => ({ x: p.x, w: p.w, y: p.y })),
+      ];
+      for (const s of allSurfaces) {
+        const dy = Math.abs(s.y - safeY);
+        if (dy < bestDist) {
+          bestDist = dy;
+          bestX = Phaser.Math.Clamp(safeX, s.x + 28, s.x + s.w - 28);
+          bestY = s.y - 4;
+        }
+      }
+      return { x: bestX, y: bestY };
+    }
+
     const cam = this.cameras.main;
     const visW = cam.width / this.camZoom;
     const camLeftWorld = cam.scrollX + (cam.width - visW) * 0.5;
@@ -1560,8 +1689,13 @@ export class GameScene extends Phaser.Scene {
     const stageBonus = 1000 + this.stageId * 500;
     this.addScore(stageBonus);
 
-    if (!this.bossRush && !sharedProgress.clearedStages.includes(this.stageId)) {
-      sharedProgress.clearedStages.push(this.stageId);
+    if (!this.bossRush) {
+      if (!sharedProgress.clearedStages.includes(this.stageId)) {
+        sharedProgress.clearedStages.push(this.stageId);
+      }
+      const nextUnlock = Math.min(STAGES.length, this.stageId + 1);
+      sharedProgress.highestUnlockedStage = Math.max(sharedProgress.highestUnlockedStage ?? 1, nextUnlock);
+      sharedProgress.unlockedStage = sharedProgress.highestUnlockedStage;
     }
     sharedProgress.highScore = Math.max(sharedProgress.highScore, this.score);
     saveProgress(sharedProgress).catch(() => {});
@@ -1575,17 +1709,19 @@ export class GameScene extends Phaser.Scene {
       const sub =
         this.stageId < STAGES.length
           ? `NEXT BOSS INBOUND (+${stageBonus})`
-          : `ALL 8 BOSSES DEFEATED! (+${stageBonus})`;
-      this.showBanner(`BOSS ${this.stageId}/8 DEFEATED!`, sub, '#facc15', 2200);
+          : `ALL ${STAGES.length} BOSSES DEFEATED! (+${stageBonus})`;
+      this.showBanner(`BOSS ${this.stageId}/${STAGES.length} DEFEATED!`, sub, '#facc15', 1400);
     } else {
-      this.showBanner(`STAGE ${this.stageId} CLEAR!`, `BOSS BONUS +${stageBonus}`, '#facc15', 2200);
+      this.showBanner(`STAGE ${this.stageId} COMPLETED!`, `BOSS BONUS +${stageBonus}`, '#4ade80', 1400);
     }
 
-    this.time.delayedCall(2400, () => {
+    this.time.delayedCall(1500, () => {
       if (!this.sys.isActive()) return;
       if (this.stageId < STAGES.length) {
-        this.scene.restart({
-          stageId: this.stageId + 1,
+        this.scene.start('StageTransitionScene', {
+          completedStageId: this.stageId,
+          nextStageId: this.stageId + 1,
+          stageBonus,
           difficulty: this.difficulty,
           score: this.score,
           lives: this.lives,
@@ -2109,9 +2245,9 @@ export class GameScene extends Phaser.Scene {
     const subStr =
       mode === 'victory'
         ? this.bossRush
-          ? `ALL 8 SYNDICATE BOSSES DEFEATED!\nFINAL SCORE: ${this.score}`
-          : `ALL 8 SYNDICATE SECTORS LIBERATED!\nFINAL SCORE: ${this.score}`
-        : `${this.bossRush ? `BOSS RUSH ${this.stageId}/8` : `SECTOR ${this.stageId}: ${this.stage.name}`} [${DIFFICULTY_MODES[this.difficulty].label}]\nSCORE: ${this.score}  |  BEST: ${sharedProgress.highScore}`;
+          ? `ALL ${STAGES.length} SYNDICATE BOSSES DEFEATED!\nFINAL SCORE: ${this.score}`
+          : `ALL ${STAGES.length} SYNDICATE SECTORS LIBERATED!\nFINAL SCORE: ${this.score}`
+        : `${this.bossRush ? `BOSS RUSH ${this.stageId}/${STAGES.length}` : `SECTOR ${this.stageId}: ${this.stage.name}`} [${DIFFICULTY_MODES[this.difficulty].label}]\nSCORE: ${this.score}  |  BEST: ${sharedProgress.highScore}`;
 
     const subPos = this.screenToCam(w / 2, h / 2 - boxH / 2 + 76);
     const sub = this.add
@@ -2182,7 +2318,7 @@ export class GameScene extends Phaser.Scene {
       );
       addModalBtn(126, 'TITLE SCREEN', 0x1e293b, () => this.scene.start('TitleScene'));
     } else if (mode === 'gameover') {
-      addModalBtn(-6, this.bossRush ? 'RETRY BOSS RUSH' : 'CONTINUE STAGE', 0x0284c7, () =>
+      addModalBtn(4, this.bossRush ? 'RETRY BOSS RUSH' : 'RETRY STAGE', 0x0284c7, () =>
         this.scene.restart({
           stageId: this.bossRush ? 1 : this.stageId,
           difficulty: this.difficulty,
@@ -2195,20 +2331,7 @@ export class GameScene extends Phaser.Scene {
           bossRush: this.bossRush,
         }),
       );
-      addModalBtn(40, this.bossRush ? 'NEXT BOSS' : 'NEXT STAGE TEST', 0x334155, () =>
-        this.scene.restart({
-          stageId: (this.stageId % STAGES.length) + 1,
-          difficulty: this.difficulty,
-          score: 0,
-          lives: restartLives,
-          weapon: 'pulse',
-          weaponLevel: 1,
-          bombs: restartBombs,
-          shield: false,
-          bossRush: this.bossRush,
-        }),
-      );
-      addModalBtn(86, 'TITLE SCREEN', 0x1e293b, () => this.scene.start('TitleScene'));
+      addModalBtn(56, 'TITLE SCREEN', 0x1e293b, () => this.scene.start('TitleScene'));
     } else {
       addModalBtn(-6, 'PLAY AGAIN', 0x0284c7, () =>
         this.scene.restart({
@@ -2269,8 +2392,15 @@ export class GameScene extends Phaser.Scene {
     const tp = getThemedStagePalette(this.stage, this.activeTheme);
     const suffix = theme.heroSuffix;
 
+    const isNaturalBiome =
+      this.stage.motif === 'jungle' || this.stage.motif === 'waterfall' || this.stage.motif === 'highlands';
     if (this.farBg) this.farBg.setTint(theme.bgTint);
-    if (this.themeMidBg) this.themeMidBg.setTexture(theme.parallaxKey);
+    if (this.themeMidBg) {
+      this.themeMidBg
+        .setTexture(theme.parallaxKey)
+        .setVisible(!(isNaturalBiome && this.activeTheme === 'neon_cyber'))
+        .setAlpha(isNaturalBiome ? 0.45 : 1);
+    }
     if (this.bgDimmer) this.bgDimmer.setFillStyle(theme.atmosColor, theme.atmosAlpha);
     this.syncSkyOrbs();
     this.buildThemeScenery();

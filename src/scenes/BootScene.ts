@@ -7,11 +7,13 @@ import { THEME_ORDER } from '../data/themes';
 
 export let sharedProgress: SaveProgress = {
   highScore: 0,
-  unlockedStage: 8,
+  unlockedStage: 1,
+  highestUnlockedStage: 1,
   clearedStages: [],
   muted: false,
   difficulty: 'normal',
   theme: 'neon_cyber',
+  campaignV2: true,
 };
 
 export class BootScene extends Phaser.Scene {
@@ -47,17 +49,22 @@ export class BootScene extends Phaser.Scene {
     this.load.image('company_logo', 'assets/ui/company-logo.png');
     this.load.image('strikeforce_emblem', 'assets/ui/strikeforce-emblem.png');
 
-    // Stage backgrounds (all 8 distinct sectors)
+    // Stage backgrounds (original 8 + 5 new biome backdrops)
     for (let i = 1; i <= 8; i++) {
       this.load.image(`bg_stage_${i}`, `assets/backgrounds/stage_${i}_bg.png`);
     }
+    this.load.image('bg_jungle', 'assets/backgrounds/bg_jungle.png');
+    this.load.image('bg_waterfall', 'assets/backgrounds/bg_waterfall.png');
+    this.load.image('bg_highlands', 'assets/backgrounds/bg_highlands.png');
+    this.load.image('bg_fortress', 'assets/backgrounds/bg_fortress.png');
+    this.load.image('bg_compound', 'assets/backgrounds/bg_compound.png');
 
     // Theme-specific horizontal parallax silhouette layers
     THEME_ORDER.forEach((tid: ThemeId) => {
       this.load.image(`theme_parallax_${tid}`, `assets/backgrounds/theme_parallax_${tid}.png`);
     });
 
-    // Default (Neon Cyber) Hero sprites & running spritesheet (512x512 cells, 27 frames, loop 8..15)
+    // Default (Neon Cyber) Hero sprites & running spritesheet
     this.load.image('hero_base', 'assets/sprites/hero_base.png');
     this.load.image('hero_jump', 'assets/sprites/hero_jump.png');
     this.load.image('hero_crouch', 'assets/sprites/hero_crouch.png');
@@ -68,7 +75,7 @@ export class BootScene extends Phaser.Scene {
       frameHeight: 512,
     });
 
-    // Alternate Theme Hero Outfits & Weapons (256x256 cells for theme run sheets)
+    // Alternate Theme Hero Outfits & Weapons
     const altThemes: Array<Exclude<ThemeId, 'neon_cyber'>> = ['solaris_desert', 'cryo_void', 'crimson_foundry'];
     altThemes.forEach((tid) => {
       this.load.image(`hero_base_${tid}`, `assets/sprites/hero_base_${tid}.png`);
@@ -90,6 +97,7 @@ export class BootScene extends Phaser.Scene {
     });
     this.load.image('enemy_shield_trooper', 'assets/sprites/enemy_shield_trooper.png');
     this.load.image('enemy_turret', 'assets/sprites/enemy_turret.png');
+    this.load.image('enemy_mini_tank', 'assets/sprites/enemy_mini_tank.png');
     this.load.image('enemy_drone', 'assets/sprites/enemy_drone.png');
     this.load.image('enemy_jetpack', 'assets/sprites/enemy_jetpack.png');
     this.load.image('enemy_elite_mech', 'assets/sprites/enemy_elite_mech.png');
@@ -97,7 +105,7 @@ export class BootScene extends Phaser.Scene {
     this.load.image('enemy_bio_pod', 'assets/sprites/enemy_bio_pod.png');
     this.load.image('supply_pod', 'assets/sprites/supply_pod.png');
 
-    // 8 Distinct Bosses
+    // 8 Distinct Boss Rigs
     this.load.image('boss_1_body', 'assets/sprites/boss_1_body.png');
     this.load.image('boss_2_dragon', 'assets/sprites/boss_2_dragon.png');
     this.load.spritesheet('boss_2_dragon_fly', 'assets/sprites/boss_2_dragon_fly_8x4.png', {
@@ -117,7 +125,6 @@ export class BootScene extends Phaser.Scene {
   public create(): void {
     buildAllProceduralTextures(this);
 
-    // Register shared animations cleanly once
     if (!this.anims.exists('hero_sprint')) {
       this.anims.create({
         key: 'hero_sprint',
@@ -160,9 +167,12 @@ export class BootScene extends Phaser.Scene {
       .then((prog) => {
         sharedProgress = prog;
         soundManager.setMuted(prog.muted);
-        const ts = this.scene.get('TitleScene') as { sys?: { isActive?: () => boolean }; applyTheme?: (t: any, persist?: boolean) => void } | undefined;
-        if (ts?.sys?.isActive?.() && prog.theme) {
-          ts.applyTheme?.(prog.theme, false);
+        const ts = this.scene.get('TitleScene') as
+          | { sys?: { isActive?: () => boolean }; applyTheme?: (t: any, persist?: boolean) => void; refreshProgressUI?: () => void }
+          | undefined;
+        if (ts?.sys?.isActive?.()) {
+          if (prog.theme) ts.applyTheme?.(prog.theme, false);
+          ts.refreshProgressUI?.();
         }
       })
       .catch(() => {});

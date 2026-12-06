@@ -1,14 +1,20 @@
-export type BgmKind = 'none' | 'title' | 'stage' | 'boss';
+export type BgmKind = 'none' | 'title' | 'stage' | 'jungle' | 'ascent' | 'fortress' | 'boss';
 
 const BGM_URLS: Record<Exclude<BgmKind, 'none'>, string> = {
   title: 'assets/audio/bgm_title.mp3',
   stage: 'assets/audio/bgm_stage.mp3',
+  jungle: 'assets/audio/bgm_jungle.mp3',
+  ascent: 'assets/audio/bgm_ascent.mp3',
+  fortress: 'assets/audio/bgm_fortress.mp3',
   boss: 'assets/audio/bgm_boss.mp3',
 };
 
 const BGM_VOLUMES: Record<Exclude<BgmKind, 'none'>, number> = {
   title: 0.34,
   stage: 0.38,
+  jungle: 0.38,
+  ascent: 0.38,
+  fortress: 0.38,
   boss: 0.42,
 };
 
@@ -23,6 +29,7 @@ class SoundManager {
   private muted = false;
   private unlocked = false;
   private currentBgm: BgmKind = 'none';
+  private currentBgmRate = 1.0;
 
   // WebAudio decoded BGM buffers for gapless, non-ducking continuous playback
   private bgmBuffers = new Map<Exclude<BgmKind, 'none'>, AudioBuffer>();
@@ -30,6 +37,7 @@ class SoundManager {
   private activeBgmSource: AudioBufferSourceNode | null = null;
   private activeBgmGain: GainNode | null = null;
   private activeBgmKind: BgmKind = 'none';
+  private activeBgmRate = 1.0;
 
   // Fallback HTMLAudioElements (used only while WebAudio buffer decodes or if fetch fails)
   private fallbackAudios = new Map<Exclude<BgmKind, 'none'>, HTMLAudioElement>();
@@ -80,7 +88,7 @@ class SoundManager {
     if (this.ctx && this.ctx.state === 'suspended') {
       this.ctx.resume().then(() => this.syncBgmPlayback()).catch(() => {});
     }
-    (['title', 'stage', 'boss'] as Array<Exclude<BgmKind, 'none'>>).forEach((k) => {
+    (['title', 'stage', 'jungle', 'ascent', 'fortress', 'boss'] as Array<Exclude<BgmKind, 'none'>>).forEach((k) => {
       if (!this.fallbackAudios.has(k)) {
         const el = new Audio(BGM_URLS[k]);
         el.loop = true;
@@ -118,11 +126,12 @@ class SoundManager {
       });
   }
 
-  public playBgm(kind: BgmKind): void {
-    const changed = this.currentBgm !== kind;
+  public playBgm(kind: BgmKind, playbackRate = 1.0): void {
+    const rate = Math.max(0.85, Math.min(1.15, playbackRate));
+    const changed = this.currentBgm !== kind || Math.abs(this.currentBgmRate - rate) > 0.005;
     this.currentBgm = kind;
+    this.currentBgmRate = rate;
     if (!changed) {
-      // Ensure playback didn't stall on autoplay policy or tab switch
       if (this.unlocked && !this.muted && kind !== 'none') {
         if (this.ctx && this.ctx.state === 'suspended') {
           this.ctx.resume().catch(() => {});
@@ -172,16 +181,22 @@ class SoundManager {
     }
 
     const kind = this.currentBgm;
+    const rate = this.currentBgmRate;
     const decoded = this.bgmBuffers.get(kind);
     if (decoded && this.ctx && this.bgmBus) {
       this.stopAllFallbackAudios();
       if (this.activeBgmKind === kind && this.activeBgmSource) {
+        if (Math.abs(this.activeBgmRate - rate) > 0.005) {
+          this.activeBgmRate = rate;
+          this.activeBgmSource.playbackRate.setTargetAtTime(rate, this.ctx.currentTime, 0.08);
+        }
         return;
       }
       this.stopWebAudioBgm(0.2);
       const src = this.ctx.createBufferSource();
       src.buffer = decoded;
       src.loop = true;
+      src.playbackRate.setValueAtTime(rate, this.ctx.currentTime);
       const gain = this.ctx.createGain();
       const now = this.ctx.currentTime;
       const targetVol = BGM_VOLUMES[kind];
@@ -193,6 +208,7 @@ class SoundManager {
       this.activeBgmSource = src;
       this.activeBgmGain = gain;
       this.activeBgmKind = kind;
+      this.activeBgmRate = rate;
       return;
     }
 
@@ -200,9 +216,12 @@ class SoundManager {
     this.stopWebAudioBgm(0.1);
     this.stopAllFallbackAudios(kind);
     const el = this.fallbackAudios.get(kind);
-    if (el && el.paused) {
+    if (el) {
       el.volume = BGM_VOLUMES[kind];
-      el.play().catch(() => {});
+      el.playbackRate = rate;
+      if (el.paused) {
+        el.play().catch(() => {});
+      }
     }
   }
 
@@ -245,7 +264,6 @@ class SoundManager {
     const buf = ctx.createBuffer(1, n, sr);
     const out = buf.getChannelData(0);
 
-    // Deterministic LCG per variant so each rifle shot variation has distinct micro-texture
     let rng = (seed * 1664525 + 1013904223) >>> 0;
     const nextRand = () => {
       rng = (rng * 1664525 + 1013904223) >>> 0;
@@ -262,23 +280,19 @@ class SoundManager {
       const hp = white - prevNoise * 0.85;
       prevNoise = white;
 
-      // 1. Sharp supersonic crack (0-12 ms)
       const crackEnv = Math.exp(-t / 0.0034);
       const crack = hp * crackEnv * 1.15;
 
-      // 2. Tight low-end chest thump
       const freq = thumpEndHz + (thumpStartHz - thumpEndHz) * Math.exp(-t / 0.011);
       phase += (2 * Math.PI * freq) / sr;
       const thumpEnv = Math.exp(-t / 0.023) * (1 - Math.exp(-t / 0.0005));
       const thump = Math.sin(phase) * thumpEnv * 0.74;
 
-      // 3. Saturated propellant muzzle bark (sweeping low-pass noise)
       const alpha = 0.06 + 0.36 * Math.exp(-t / 0.032);
       lpState += alpha * (white - lpState);
       const barkEnv = Math.exp(-t / barkDecaySec) * (1 - Math.exp(-t / 0.0007));
       const bark = Math.tanh(lpState * 3.1) * barkEnv * 0.64;
 
-      // 4. Crisp metallic bolt / carrier snap
       let bolt = 0;
       if (t >= boltDelaySec) {
         const tb = t - boltDelaySec;
@@ -431,7 +445,6 @@ class SoundManager {
         this.playTone(185, 58, 0.055, 'sine', 0.14);
         break;
       default:
-        // Tactical assault rifle primary fire
         this.playBufferVariant(this.riflePulseBuffers, 0.38, 0.96, 1.04);
         break;
     }
@@ -495,6 +508,18 @@ class SoundManager {
       this.playTone(440, 880, 0.15, 'sawtooth', 0.15, base);
       this.playTone(880, 440, 0.15, 'sawtooth', 0.13, base + 0.16);
     }
+  }
+
+  public bossSummon(): void {
+    if (!this.canTrigger('bossSummon', 300)) return;
+    this.playTone(220, 660, 0.18, 'sawtooth', 0.13);
+    this.playTone(330, 880, 0.16, 'square', 0.09, 0.08);
+  }
+
+  public bossBomb(): void {
+    if (!this.canTrigger('bossBomb', 180)) return;
+    this.playTone(340, 140, 0.18, 'triangle', 0.15);
+    this.playNoise(0.1, 880, 0.11);
   }
 
   public bossDefeat(): void {

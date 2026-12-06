@@ -1,1040 +1,1197 @@
-import { StageConfig } from '../types';
+import {
+  AmbushDef,
+  BridgeDef,
+  EnemyKind,
+  EnemySpawnDef,
+  HazardDef,
+  HazardKind,
+  HoverbikeZoneDef,
+  LandmineDef,
+  MiniBossDef,
+  PlatformDef,
+  PowerUpCode,
+  ScriptedSupplyPodDef,
+  StageBgmTrack,
+  StageConfig,
+  StageMotif,
+  StagePalette,
+} from '../types';
 
-// Playable world ground baseline is y = 396 (world height = 450)
-// All 8 stages feature 2x horizontal length (~7040-8440px), elevation changes,
-// multi-tier routes, sniper perches, collapsing bridges, mid-stage ambushes, and scripted weapon pods.
+interface HorizontalBlueprint {
+  id: number;
+  name: string;
+  subtitle: string;
+  bossName: string;
+  bossSubtitle: string;
+  length: number;
+  bgKey: string;
+  bgmTrack: StageBgmTrack;
+  musicRate: number;
+  motif: StageMotif;
+  palette: StagePalette;
+  frictionMultiplier?: number;
+  windForceX?: number;
+  seed: number;
+  enemyPool: EnemyKind[];
+  hazardKind?: HazardKind | 'none';
+  pitHazard?: 'magma' | 'acid' | 'none';
+  hasBridges?: boolean;
+  hasHoverbike?: boolean;
+  miniBossName: string;
+  miniBossSub: string;
+  miniBossKind: MiniBossDef['kind'];
+  ambushSub: string;
+  weapons: [PowerUpCode, PowerUpCode, PowerUpCode, PowerUpCode];
+}
+
+interface VerticalBlueprint {
+  id: number;
+  name: string;
+  subtitle: string;
+  bossName: string;
+  bossSubtitle: string;
+  worldHeight: number;
+  bgKey: string;
+  bgmTrack: StageBgmTrack;
+  musicRate: number;
+  motif: StageMotif;
+  palette: StagePalette;
+  frictionMultiplier?: number;
+  windForceX?: number;
+  seed: number;
+  enemyPool: EnemyKind[];
+  hazardKind?: 'steam' | 'laser_gate' | 'none';
+  miniBossName: string;
+  miniBossSub: string;
+  miniBossKind: MiniBossDef['kind'];
+  weapons: [PowerUpCode, PowerUpCode, PowerUpCode, PowerUpCode];
+}
+
+function makeRng(seed: number): () => number {
+  let s = (seed * 1664525 + 1013904223) >>> 0;
+  return () => {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+}
+
+function buildHorizontalStage(bp: HorizontalBlueprint): StageConfig {
+  const rng = makeRng(bp.seed);
+  const length = bp.length;
+  const arenaX = length - 760;
+  const icy = (bp.frictionMultiplier ?? 1) < 0.5;
+  const hazardKind = bp.hazardKind ?? 'none';
+  const pitHazard = bp.pitHazard ?? 'none';
+
+  const groundSegments: Array<{ x: number; w: number; y: number }> = [];
+  const bridges: BridgeDef[] = [];
+  const landmines: LandmineDef[] = [];
+  const platforms: PlatformDef[] = [];
+  const hazards: HazardDef[] = [];
+  const enemies: EnemySpawnDef[] = [];
+
+  // Zone layout across [0 .. arenaX]
+  let curX = 0;
+  let zoneIdx = 0;
+  const elevations = [396, 396, 364, 396, 332, 364, 396];
+  const ambushX = Math.round(arenaX * 0.46);
+  let ambushSegY = 396;
+
+  while (curX < arenaX - 240) {
+    const isAmbushZone = curX <= ambushX && curX + 920 >= ambushX;
+    const segW = isAmbushZone ? 896 : Math.round((544 + rng() * 320) / 32) * 32;
+    const clampedW = Math.min(segW, arenaX - 160 - curX);
+    if (clampedW < 256) break;
+
+    const elevY = zoneIdx === 0 ? 396 : isAmbushZone ? 364 : elevations[(zoneIdx + bp.id) % elevations.length];
+    if (isAmbushZone) ambushSegY = elevY;
+    groundSegments.push({ x: curX, w: clampedW, y: elevY });
+
+    // Landmines scales with stage id
+    if (clampedW >= 440 && (zoneIdx % 2 === 0 || bp.id >= 10)) {
+      const lmCount = bp.id >= 15 ? 2 : 1;
+      for (let m = 0; m < lmCount; m++) {
+        landmines.push({
+          x: Math.round(curX + 180 + m * 240 + rng() * 90),
+          y: elevY,
+        });
+      }
+    }
+
+    // Elevated platforms above segment
+    const platCount = isAmbushZone ? 3 : 2 + (clampedW > 700 ? 1 : 0);
+    for (let p = 0; p < platCount; p++) {
+      const px = Math.round(curX + 96 + p * Math.floor((clampedW - 180) / platCount));
+      const py = elevY - (p % 2 === 0 ? 92 : 156);
+      const pw = p === 1 && isAmbushZone ? 224 : 160;
+      const moving =
+        !isAmbushZone && zoneIdx >= 1 && p === platCount - 1 && rng() > 0.55
+          ? { dx: rng() > 0.5 ? 56 : 0, dy: rng() > 0.5 ? 0 : 40, speed: 62 + (bp.id % 5) * 4 }
+          : undefined;
+      platforms.push({ x: px, y: py, w: pw, oneWay: true, icy, moving });
+
+      // Turret or grounded/flying enemy on or above platform
+      if (rng() > 0.38) {
+        const kind = bp.enemyPool[Math.floor(rng() * bp.enemyPool.length)];
+        if (kind === 'drone' || kind === 'jetpack') {
+          enemies.push({ kind, x: px + Math.floor(pw * 0.5), y: Math.max(135, py - 42), patrolWidth: 160 });
+        } else if (kind === 'turret' || kind === 'bio_pod') {
+          enemies.push({ kind, x: px + Math.floor(pw * 0.5), y: py });
+        } else {
+          enemies.push({ kind, x: px + Math.floor(pw * 0.5), y: py, patrolWidth: Math.max(96, pw - 32) });
+        }
+      }
+    }
+
+    // Ground enemies along the segment
+    const groundEnemies = 1 + (bp.id >= 8 ? 1 : 0) + (rng() > 0.45 ? 1 : 0);
+    for (let g = 0; g < groundEnemies; g++) {
+      const gx = Math.round(curX + 160 + g * 210 + rng() * 60);
+      if (gx < curX + clampedW - 60 && curX > 80) {
+        const groundPool = bp.enemyPool.filter((k) => k !== 'turret');
+        const kind = groundPool[Math.floor(rng() * groundPool.length)] ?? 'trooper';
+        const ey = kind === 'drone' || kind === 'jetpack' ? elevY - 175 : elevY;
+        enemies.push({ kind, x: gx, y: ey, patrolWidth: 140 });
+      }
+    }
+
+    // Timed hazards (steam vents or laser gates)
+    if (hazardKind !== 'none' && zoneIdx >= 1 && rng() > 0.25) {
+      const hx = Math.round(curX + clampedW * 0.55);
+      const period = Math.max(1650, 2500 - bp.id * 35);
+      if (hazardKind === 'steam') {
+        hazards.push({ kind: 'steam', x: hx, y: elevY - 88, w: 40, h: 88, periodMs: period });
+      } else if (hazardKind === 'laser_gate') {
+        hazards.push({ kind: 'laser_gate', x: hx, y: elevY - 96, w: 20, h: 96, periodMs: period });
+      }
+    }
+
+    curX += clampedW;
+
+    // Gap / Bridge / Pit Hazard between segments
+    const remaining = arenaX - 120 - curX;
+    if (remaining > 380) {
+      const useBridge = bp.hasBridges && (zoneIdx === 1 || zoneIdx === 4);
+      if (useBridge) {
+        const segs = 7 + (zoneIdx % 2);
+        const bw = segs * 64;
+        if (curX + bw < arenaX - 180) {
+          bridges.push({ x: curX, y: elevY, segments: segs, segmentWidth: 64 });
+          if (pitHazard === 'magma' || pitHazard === 'acid') {
+            hazards.push({ kind: pitHazard, x: curX, y: 404, w: bw, h: 46 });
+          }
+          enemies.push({ kind: 'drone', x: curX + Math.floor(bw * 0.5), y: 185, patrolWidth: 160 });
+          curX += bw;
+        }
+      } else {
+        const gapW = Math.round((160 + rng() * 96) / 32) * 32;
+        if (pitHazard === 'magma' || pitHazard === 'acid') {
+          hazards.push({ kind: pitHazard, x: curX, y: 404, w: gapW, h: 46 });
+        }
+        if (gapW >= 192) {
+          platforms.push({
+            x: curX + 24,
+            y: elevY - 56,
+            w: 128,
+            oneWay: true,
+            icy,
+            moving: rng() > 0.5 ? { dx: 48, dy: 0, speed: 64 } : undefined,
+          });
+        }
+        curX += gapW;
+      }
+    } else {
+      curX += 128;
+    }
+
+    zoneIdx++;
+  }
+
+  // Final pre-boss approach & Boss Arena floor
+  if (curX < arenaX - 64) {
+    groundSegments.push({ x: curX, w: arenaX - 64 - curX, y: 396 });
+  }
+  groundSegments.push({ x: arenaX - 60, w: length - (arenaX - 60), y: 396 });
+
+  const arenaPlatforms: PlatformDef[] = [
+    { x: arenaX + 40, y: 304, w: 128, oneWay: true, icy },
+    { x: arenaX + 540, y: 304, w: 128, oneWay: true, icy },
+  ];
+  if (bp.id % 3 === 0) {
+    arenaPlatforms.push({ x: arenaX + 290, y: 244, w: 128, oneWay: true, icy });
+  }
+
+  const supplyPods: ScriptedSupplyPodDef[] = [
+    { x: Math.round(arenaX * 0.12), y: 118, code: bp.weapons[0] },
+    { x: Math.round(arenaX * 0.34), y: 112, code: bp.weapons[1] },
+    { x: Math.round(arenaX * 0.58), y: 114, code: bp.weapons[2] },
+    { x: Math.round(arenaX * 0.78), y: 110, code: 'B' },
+    { x: Math.round(arenaX * 0.92), y: 116, code: bp.weapons[3] },
+  ];
+
+  const hoverbikeZone: HoverbikeZoneDef | undefined = bp.hasHoverbike
+    ? { startX: Math.round(arenaX * 0.2), endX: Math.round(arenaX * 0.39) }
+    : undefined;
+
+  const miniBoss: MiniBossDef = {
+    triggerX: ambushX,
+    name: bp.miniBossName,
+    subtitle: bp.miniBossSub,
+    kind: bp.miniBossKind,
+    hp: 36 + bp.id * 3,
+  };
+
+  const ambush: AmbushDef = {
+    triggerX: ambushX,
+    title: 'AMBUSH DETECTED',
+    subtitle: bp.ambushSub,
+    spawns: [
+      { kind: bp.enemyPool[0] ?? 'trooper', x: ambushX - 80, y: ambushSegY, patrolWidth: 130 },
+      { kind: 'jetpack', x: ambushX + 180, y: 165 },
+      { kind: bp.enemyPool[bp.enemyPool.length - 1] ?? 'elite_mech', x: ambushX + 360, y: ambushSegY, patrolWidth: 140 },
+    ],
+  };
+
+  return {
+    id: bp.id,
+    name: bp.name,
+    subtitle: bp.subtitle,
+    bossName: bp.bossName,
+    bossSubtitle: bp.bossSubtitle,
+    direction: 'horizontal',
+    length,
+    worldHeight: 450,
+    arenaX,
+    arenaY: 0,
+    bgKey: bp.bgKey,
+    bgmTrack: bp.bgmTrack,
+    musicRate: bp.musicRate,
+    palette: bp.palette,
+    motif: bp.motif,
+    frictionMultiplier: bp.frictionMultiplier ?? 1.0,
+    windForceX: bp.windForceX ?? 0,
+    groundSegments,
+    bridges,
+    landmines,
+    platforms,
+    hazards,
+    enemies,
+    supplyPods,
+    bombPickup: { x: Math.round(arenaX * 0.36), y: 204 },
+    ambush,
+    miniBoss,
+    hoverbikeZone,
+    arenaPlatforms,
+  };
+}
+
+function buildVerticalStage(bp: VerticalBlueprint): StageConfig {
+  const rng = makeRng(bp.seed);
+  const length = 800;
+  const worldHeight = bp.worldHeight;
+  const icy = (bp.frictionMultiplier ?? 1) < 0.5;
+  const startFloorY = worldHeight - 54;
+  const bossFloorY = 396;
+
+  // Solid bottom floor only (boss arena floor at y=396 uses one-way decks so hero climbs up into it!)
+  const groundSegments = [{ x: 0, w: length, y: startFloorY }];
+  const platforms: PlatformDef[] = [];
+  const landmines: LandmineDef[] = [];
+  const hazards: HazardDef[] = [];
+  const enemies: EnemySpawnDef[] = [];
+
+  // Climb from startFloorY - 76 upward to bossFloorY + 72
+  const tierStep = 76;
+  let tierY = startFloorY - tierStep;
+  let tierIdx = 0;
+
+  while (tierY > bossFloorY + 58) {
+    const pattern = tierIdx % 4;
+    if (pattern === 0) {
+      // Left & Right split ledges
+      platforms.push({ x: 48, y: tierY, w: 192, oneWay: true, icy });
+      platforms.push({ x: 560, y: tierY, w: 192, oneWay: true, icy });
+      if (tierIdx > 1 && rng() > 0.32) {
+        const k = bp.enemyPool[Math.floor(rng() * bp.enemyPool.length)];
+        const ex = rng() > 0.5 ? 144 : 656;
+        enemies.push({
+          kind: k,
+          x: ex,
+          y: k === 'drone' || k === 'jetpack' ? tierY - 46 : tierY,
+          patrolWidth: 120,
+        });
+      }
+    } else if (pattern === 1) {
+      // Center bridge ledge (with occasional horizontal moving lift)
+      const moving = tierIdx >= 3 && rng() > 0.55 ? { dx: 72, dy: 0, speed: 65 } : undefined;
+      platforms.push({ x: 272, y: tierY, w: 256, oneWay: true, icy, moving });
+      if (rng() > 0.45) {
+        landmines.push({ x: 400 + Math.round((rng() - 0.5) * 80), y: tierY });
+      }
+      if (rng() > 0.35) {
+        const k = bp.enemyPool[Math.floor(rng() * bp.enemyPool.length)];
+        enemies.push({
+          kind: k,
+          x: 400,
+          y: k === 'drone' || k === 'jetpack' ? tierY - 42 : tierY,
+          patrolWidth: 160,
+        });
+      }
+    } else if (pattern === 2) {
+      // Staggered dual mid-inner ledges
+      platforms.push({ x: 112, y: tierY, w: 192, oneWay: true, icy });
+      platforms.push({ x: 496, y: tierY, w: 192, oneWay: true, icy });
+      if (bp.hazardKind && bp.hazardKind !== 'none' && rng() > 0.5) {
+        const hx = rng() > 0.5 ? 190 : 580;
+        if (bp.hazardKind === 'steam') {
+          hazards.push({ kind: 'steam', x: hx, y: tierY - 82, w: 36, h: 82, periodMs: 2200 });
+        } else {
+          hazards.push({ kind: 'laser_gate', x: hx, y: tierY - 88, w: 20, h: 88, periodMs: 2100 });
+        }
+      }
+    } else {
+      // Wide tactical landing + optional side turret
+      platforms.push({ x: 240, y: tierY, w: 320, oneWay: true, icy });
+      if (rng() > 0.3) {
+        const k = bp.enemyPool[Math.floor(rng() * bp.enemyPool.length)];
+        enemies.push({
+          kind: k,
+          x: 340 + Math.round(rng() * 120),
+          y: k === 'drone' || k === 'jetpack' ? tierY - 48 : tierY,
+          patrolWidth: 180,
+        });
+      }
+    }
+
+    tierY -= tierStep;
+    tierIdx++;
+  }
+
+  // Ensure guaranteed step right below boss arena deck (y = bossFloorY + 72 = 468)
+  platforms.push({ x: 288, y: bossFloorY + 72, w: 224, oneWay: true, icy });
+
+  // Top Boss Arena Deck at y = 396 (3 contiguous one-way spans so player can jump UP through them!)
+  const arenaPlatforms: PlatformDef[] = [
+    { x: 0, y: bossFloorY, w: 256, oneWay: true, icy },
+    { x: 256, y: bossFloorY, w: 288, oneWay: true, icy },
+    { x: 544, y: bossFloorY, w: 256, oneWay: true, icy },
+    { x: 64, y: 304, w: 160, oneWay: true, icy },
+    { x: 576, y: 304, w: 160, oneWay: true, icy },
+  ];
+
+  const midY = Math.round((startFloorY + bossFloorY) * 0.52);
+  const supplyPods: ScriptedSupplyPodDef[] = [
+    { x: 400, y: startFloorY - 220, code: bp.weapons[0] },
+    { x: 400, y: Math.round(worldHeight * 0.68), code: bp.weapons[1] },
+    { x: 400, y: midY - 120, code: bp.weapons[2] },
+    { x: 400, y: Math.round(worldHeight * 0.28), code: 'B' },
+    { x: 400, y: bossFloorY + 140, code: bp.weapons[3] },
+  ];
+
+  const miniBoss: MiniBossDef = {
+    triggerX: 400,
+    triggerY: midY,
+    name: bp.miniBossName,
+    subtitle: bp.miniBossSub,
+    kind: bp.miniBossKind,
+    hp: 38 + bp.id * 3,
+  };
+
+  return {
+    id: bp.id,
+    name: bp.name,
+    subtitle: bp.subtitle,
+    bossName: bp.bossName,
+    bossSubtitle: bp.bossSubtitle,
+    direction: 'vertical',
+    length,
+    worldHeight,
+    arenaX: 30,
+    arenaY: bossFloorY,
+    spawnX: 400,
+    spawnY: startFloorY,
+    bgKey: bp.bgKey,
+    bgmTrack: bp.bgmTrack,
+    musicRate: bp.musicRate,
+    palette: bp.palette,
+    motif: bp.motif,
+    frictionMultiplier: bp.frictionMultiplier ?? 1.0,
+    windForceX: bp.windForceX ?? 0,
+    groundSegments,
+    bridges: [],
+    landmines,
+    platforms,
+    hazards,
+    enemies,
+    supplyPods,
+    bombPickup: { x: 400, y: midY - 64 },
+    miniBoss,
+    arenaPlatforms,
+  };
+}
+
+// Palettes
+const PAL_ELEVATOR: StagePalette = {
+  skyTop: 0x071422,
+  skyBottom: 0x103b4e,
+  farColor: 0x0e4756,
+  midColor: 0x155e75,
+  accent: 0x22d3ee,
+  accentHex: '#22d3ee',
+  groundTop: 0x06b6d4,
+  groundFill: 0x132633,
+  platformColor: 0x2dd4bf,
+  hazardColor: 0x22d3ee,
+};
+const PAL_JUNGLE: StagePalette = {
+  skyTop: 0x051a14,
+  skyBottom: 0x0f3b2c,
+  farColor: 0x114f3a,
+  midColor: 0x166534,
+  accent: 0x4ade80,
+  accentHex: '#4ade80',
+  groundTop: 0x22c55e,
+  groundFill: 0x1c2b20,
+  platformColor: 0x86efac,
+  hazardColor: 0xa3e635,
+};
+const PAL_WATERFALL: StagePalette = {
+  skyTop: 0x061529,
+  skyBottom: 0x0e3358,
+  farColor: 0x164e63,
+  midColor: 0x0284c7,
+  accent: 0x38bdf8,
+  accentHex: '#38bdf8',
+  groundTop: 0x0ea5e9,
+  groundFill: 0x16293d,
+  platformColor: 0x67e8f9,
+  hazardColor: 0x22d3ee,
+};
+const PAL_HIGHLANDS: StagePalette = {
+  skyTop: 0x181326,
+  skyBottom: 0x3d231d,
+  farColor: 0x573322,
+  midColor: 0x78350f,
+  accent: 0xfbbf24,
+  accentHex: '#fbbf24',
+  groundTop: 0xd97706,
+  groundFill: 0x292524,
+  platformColor: 0xfde047,
+  hazardColor: 0xf59e0b,
+};
+const PAL_FORTRESS: StagePalette = {
+  skyTop: 0x111217,
+  skyBottom: 0x291a16,
+  farColor: 0x3f231a,
+  midColor: 0x522e22,
+  accent: 0xf97316,
+  accentHex: '#f97316',
+  groundTop: 0xea580c,
+  groundFill: 0x1f2937,
+  platformColor: 0xfbbf24,
+  hazardColor: 0xef4444,
+};
+const PAL_COMPOUND: StagePalette = {
+  skyTop: 0x0d0e14,
+  skyBottom: 0x241219,
+  farColor: 0x3b1822,
+  midColor: 0x4c1d28,
+  accent: 0xf43f5e,
+  accentHex: '#fb7185',
+  groundTop: 0xe11d48,
+  groundFill: 0x18181b,
+  platformColor: 0xfda4af,
+  hazardColor: 0xef4444,
+};
+const PAL_FOUNDRY: StagePalette = {
+  skyTop: 0x1a0c06,
+  skyBottom: 0x3b180b,
+  farColor: 0x4c2110,
+  midColor: 0x6b2f14,
+  accent: 0xf59e0b,
+  accentHex: '#f59e0b',
+  groundTop: 0xd97706,
+  groundFill: 0x2c1b18,
+  platformColor: 0xf59e0b,
+  hazardColor: 0xf97316,
+};
+const PAL_CRYO: StagePalette = {
+  skyTop: 0x07172b,
+  skyBottom: 0x163859,
+  farColor: 0x1e4d73,
+  midColor: 0x2c6b96,
+  accent: 0x67e8f9,
+  accentHex: '#67e8f9',
+  groundTop: 0xe0f2fe,
+  groundFill: 0x1e3a5f,
+  platformColor: 0x7dd3fc,
+  hazardColor: 0xa5f3fc,
+};
+const PAL_TOWERS: StagePalette = {
+  skyTop: 0x090b1d,
+  skyBottom: 0x1a153a,
+  farColor: 0x262159,
+  midColor: 0x3730a3,
+  accent: 0x38bdf8,
+  accentHex: '#38bdf8',
+  groundTop: 0x38bdf8,
+  groundFill: 0x161b33,
+  platformColor: 0xe879f9,
+  hazardColor: 0xe879f9,
+};
+const PAL_STORM: StagePalette = {
+  skyTop: 0x0a1124,
+  skyBottom: 0x172546,
+  farColor: 0x1e355e,
+  midColor: 0x2b4a7a,
+  accent: 0x38bdf8,
+  accentHex: '#38bdf8',
+  groundTop: 0x0ea5e9,
+  groundFill: 0x111c33,
+  platformColor: 0xfbbf24,
+  hazardColor: 0x38bdf8,
+};
+const PAL_SKYTRAIN: StagePalette = {
+  skyTop: 0x141536,
+  skyBottom: 0x2b2963,
+  farColor: 0x3b367d,
+  midColor: 0x524691,
+  accent: 0xfbbf24,
+  accentHex: '#fbbf24',
+  groundTop: 0xf59e0b,
+  groundFill: 0x222244,
+  platformColor: 0xfde047,
+  hazardColor: 0xfbbf24,
+};
+const PAL_QUANTUM: StagePalette = {
+  skyTop: 0x0b0b21,
+  skyBottom: 0x1e1340,
+  farColor: 0x311b63,
+  midColor: 0x4c1d95,
+  accent: 0xa855f7,
+  accentHex: '#c084fc',
+  groundTop: 0xa855f7,
+  groundFill: 0x18132e,
+  platformColor: 0x22d3ee,
+  hazardColor: 0xc084fc,
+};
+const PAL_CITADEL: StagePalette = {
+  skyTop: 0x09090d,
+  skyBottom: 0x260912,
+  farColor: 0x360d18,
+  midColor: 0x4d1422,
+  accent: 0xef4444,
+  accentHex: '#ef4444',
+  groundTop: 0xdc2626,
+  groundFill: 0x18181f,
+  platformColor: 0xf87171,
+  hazardColor: 0xef4444,
+};
+
 export const STAGES: StageConfig[] = [
-  {
+  // 01
+  buildHorizontalStage({
     id: 1,
     name: 'ORBITAL ELEVATOR',
     subtitle: 'SECTOR 01 // TETHER ASCENT GANTRY',
     bossName: 'STRIDER-01 SIEGE WALKER',
     bossSubtitle: 'QUADRUPED ASSAULT MECH',
-    length: 7680,
-    arenaX: 6940,
+    length: 7200,
+    bgKey: 'bg_stage_1',
+    bgmTrack: 'stage',
+    musicRate: 1.0,
     motif: 'elevator',
-    frictionMultiplier: 1.0,
-    windForceX: 0,
-    palette: {
-      skyTop: 0x071422,
-      skyBottom: 0x103b4e,
-      farColor: 0x0e4756,
-      midColor: 0x155e75,
-      accent: 0x22d3ee,
-      accentHex: '#22d3ee',
-      groundTop: 0x06b6d4,
-      groundFill: 0x132633,
-      platformColor: 0x2dd4bf,
-      hazardColor: 0x22d3ee,
-    },
-    groundSegments: [
-      { x: 0, w: 960, y: 396 },
-      { x: 1536, w: 672, y: 396 },
-      { x: 2336, w: 768, y: 364 },
-      { x: 3200, w: 960, y: 396 },
-      { x: 4736, w: 736, y: 364 },
-      { x: 5600, w: 640, y: 332 },
-      { x: 6368, w: 512, y: 396 },
-      { x: 6880, w: 800, y: 396 },
-    ],
-    bridges: [
-      { x: 960, y: 396, segments: 9, segmentWidth: 64 },
-      { x: 4160, y: 396, segments: 9, segmentWidth: 64 },
-    ],
-    landmines: [
-      { x: 380, y: 396 },
-      { x: 740, y: 396 },
-      { x: 1760, y: 396 },
-      { x: 2660, y: 364 },
-      { x: 3560, y: 396 },
-      { x: 4980, y: 364 },
-      { x: 5900, y: 332 },
-      { x: 6620, y: 396 },
-    ],
-    platforms: [
-      // Zone 1: Opening gantry
-      { x: 288, y: 316, w: 160, oneWay: true },
-      { x: 520, y: 248, w: 160, oneWay: true },
-      { x: 760, y: 204, w: 128, oneWay: true },
-      { x: 780, y: 316, w: 128, oneWay: true },
-      // Zone 2: Post-bridge ascent
-      { x: 1668, y: 300, w: 192, oneWay: true },
-      { x: 1968, y: 236, w: 160, oneWay: true },
-      { x: 2192, y: 332, w: 160, oneWay: true },
-      { x: 2480, y: 272, w: 192, oneWay: true },
-      { x: 2780, y: 212, w: 160, oneWay: true },
-      // Zone 3: Mid-stage ambush plaza
-      { x: 3320, y: 308, w: 192, oneWay: true },
-      { x: 3580, y: 236, w: 224, oneWay: true },
-      { x: 3880, y: 308, w: 192, oneWay: true },
-      // Zone 4: Second bridge & high-tier climb
-      { x: 4860, y: 268, w: 192, oneWay: true },
-      { x: 5160, y: 212, w: 160, oneWay: true },
-      { x: 5440, y: 296, w: 160, oneWay: true },
-      { x: 5720, y: 244, w: 192, oneWay: true },
-      { x: 6000, y: 196, w: 160, oneWay: true },
-      // Zone 5: Pre-boss approach
-      { x: 6460, y: 304, w: 192, oneWay: true },
-      { x: 6720, y: 256, w: 128, oneWay: true },
-    ],
-    arenaPlatforms: [
-      { x: 7000, y: 308, w: 128, oneWay: true },
-      { x: 7380, y: 280, w: 128, oneWay: true },
-    ],
-    hazards: [],
-    supplyPods: [
-      { x: 620, y: 120, code: 'S' },
-      { x: 2440, y: 112, code: 'R' },
-      { x: 3740, y: 116, code: 'L' },
-      { x: 5300, y: 108, code: 'B' },
-      { x: 6560, y: 120, code: 'H' },
-    ],
-    bombPickup: { x: 2048, y: 212 },
-    hoverbikeZone: { startX: 1620, endX: 3080 },
-    miniBoss: {
-      triggerX: 3420,
-      name: 'VANGUARD JUGGERNAUT',
-      subtitle: 'TETHER GARRISON ARMORED ENFORCER',
-      kind: 'juggernaut',
-      hp: 34,
-    },
-    ambush: {
-      triggerX: 3420,
-      title: 'AMBUSH DETECTED',
-      subtitle: 'TETHER GARRISON INTERCEPT SQUAD',
-      spawns: [
-        { kind: 'trooper', x: 3320, y: 396, patrolWidth: 160 },
-        { kind: 'shield_trooper', x: 3920, y: 396, patrolWidth: 120 },
-        { kind: 'jetpack', x: 3680, y: 160 },
-        { kind: 'drone', x: 3980, y: 185 },
-        { kind: 'elite_mech', x: 4040, y: 396, patrolWidth: 120 },
-      ],
-    },
-    enemies: [
-      { kind: 'trooper', x: 440, y: 396, patrolWidth: 150 },
-      { kind: 'turret', x: 600, y: 248 },
-      { kind: 'drone', x: 840, y: 175 },
-      { kind: 'drone', x: 1240, y: 190 },
-      { kind: 'trooper', x: 1628, y: 396, patrolWidth: 160 },
-      { kind: 'drone', x: 1828, y: 190 },
-      { kind: 'turret', x: 2048, y: 236 },
-      { kind: 'elite_mech', x: 2520, y: 364, patrolWidth: 140 },
-      { kind: 'trooper', x: 2580, y: 272, patrolWidth: 120 },
-      { kind: 'turret', x: 2860, y: 212 },
-      { kind: 'drone', x: 3020, y: 175 },
-      { kind: 'trooper', x: 3380, y: 308, patrolWidth: 120 },
-      { kind: 'turret', x: 3680, y: 236 },
-      { kind: 'drone', x: 4420, y: 195 },
-      { kind: 'jetpack', x: 4620, y: 175 },
-      { kind: 'shield_trooper', x: 4920, y: 364, patrolWidth: 140 },
-      { kind: 'turret', x: 5240, y: 212 },
-      { kind: 'elite_mech', x: 5820, y: 332, patrolWidth: 160 },
-      { kind: 'trooper', x: 5800, y: 244, patrolWidth: 120 },
-      { kind: 'turret', x: 6080, y: 196 },
-      { kind: 'jetpack', x: 6280, y: 175 },
-      { kind: 'shield_trooper', x: 6560, y: 396, patrolWidth: 120 },
-      { kind: 'turret', x: 6784, y: 256 },
-    ],
-  },
-  {
+    palette: PAL_ELEVATOR,
+    seed: 101,
+    enemyPool: ['trooper', 'turret', 'drone', 'shield_trooper', 'elite_mech'],
+    hazardKind: 'none',
+    pitHazard: 'none',
+    hasBridges: true,
+    hasHoverbike: true,
+    miniBossName: 'VANGUARD JUGGERNAUT',
+    miniBossSub: 'TETHER GARRISON ENFORCER',
+    miniBossKind: 'juggernaut',
+    ambushSub: 'TETHER INTERCEPT SQUAD',
+    weapons: ['S', 'R', 'L', 'H'],
+  }),
+  // 02
+  buildHorizontalStage({
     id: 2,
-    name: 'MAGMA FORGE',
-    subtitle: 'SECTOR 02 // GEOTHERMAL SMELTER',
-    bossName: 'PYRODRAKE MK-IX',
-    bossSubtitle: 'THERMAL FORGE DRONE',
-    length: 7700,
-    arenaX: 6960,
-    motif: 'foundry',
-    frictionMultiplier: 1.0,
-    windForceX: 0,
-    palette: {
-      skyTop: 0x1a0c06,
-      skyBottom: 0x3b180b,
-      farColor: 0x4c2110,
-      midColor: 0x6b2f14,
-      accent: 0xf59e0b,
-      accentHex: '#f59e0b',
-      groundTop: 0xd97706,
-      groundFill: 0x2c1b18,
-      platformColor: 0xf59e0b,
-      hazardColor: 0xf97316,
-    },
-    groundSegments: [
-      { x: 0, w: 800, y: 396 },
-      { x: 1024, w: 608, y: 396 },
-      { x: 2208, w: 768, y: 364 },
-      { x: 3104, w: 960, y: 396 },
-      { x: 4288, w: 672, y: 364 },
-      { x: 5536, w: 704, y: 396 },
-      { x: 6368, w: 512, y: 364 },
-      { x: 6880, w: 820, y: 396 },
-    ],
-    bridges: [
-      { x: 1632, y: 396, segments: 9, segmentWidth: 64 },
-      { x: 4960, y: 364, segments: 9, segmentWidth: 64 },
-    ],
-    landmines: [
-      { x: 350, y: 396 },
-      { x: 1280, y: 396 },
-      { x: 2540, y: 364 },
-      { x: 3560, y: 396 },
-      { x: 4620, y: 364 },
-      { x: 5840, y: 396 },
-      { x: 6600, y: 364 },
-    ],
-    platforms: [
-      { x: 256, y: 316, w: 128, oneWay: true },
-      { x: 480, y: 260, w: 160, oneWay: true },
-      { x: 832, y: 324, w: 128, oneWay: true, moving: { dx: 84, dy: 0, speed: 68 } },
-      { x: 1180, y: 296, w: 160, oneWay: true },
-      { x: 1420, y: 236, w: 128, oneWay: true },
-      { x: 2360, y: 268, w: 192, oneWay: true },
-      { x: 2680, y: 212, w: 160, oneWay: true },
-      { x: 2960, y: 312, w: 128, oneWay: true },
-      // Mid-stage smelter plaza
-      { x: 3260, y: 304, w: 192, oneWay: true },
-      { x: 3520, y: 232, w: 224, oneWay: true },
-      { x: 3820, y: 304, w: 192, oneWay: true },
-      // Second magma crossing + vertical crane lift
-      { x: 4096, y: 316, w: 128, oneWay: true, moving: { dx: 74, dy: 0, speed: 70 } },
-      { x: 4440, y: 268, w: 192, oneWay: true },
-      { x: 4720, y: 212, w: 160, oneWay: true },
-      { x: 5680, y: 296, w: 192, oneWay: true },
-      { x: 5960, y: 236, w: 160, oneWay: true, moving: { dx: 0, dy: 44, speed: 58 } },
-      { x: 6480, y: 272, w: 192, oneWay: true },
-    ],
-    arenaPlatforms: [
-      { x: 7020, y: 308, w: 128, oneWay: true },
-      { x: 7360, y: 308, w: 128, oneWay: true },
-    ],
-    hazards: [
-      { kind: 'magma', x: 800, y: 404, w: 224, h: 46 },
-      { kind: 'magma', x: 1632, y: 404, w: 576, h: 46 },
-      { kind: 'magma', x: 4064, y: 404, w: 224, h: 46 },
-      { kind: 'magma', x: 4960, y: 404, w: 576, h: 46 },
-      { kind: 'steam', x: 640, y: 312, w: 40, h: 84, periodMs: 2600 },
-      { kind: 'steam', x: 1360, y: 312, w: 40, h: 84, periodMs: 2400 },
-      { kind: 'steam', x: 2620, y: 280, w: 40, h: 84, periodMs: 2200 },
-      { kind: 'steam', x: 3720, y: 312, w: 40, h: 84, periodMs: 2100 },
-      { kind: 'steam', x: 5760, y: 312, w: 40, h: 84, periodMs: 2000 },
-    ],
-    supplyPods: [
-      { x: 580, y: 118, code: 'R' },
-      { x: 2460, y: 112, code: 'S' },
-      { x: 3720, y: 118, code: 'H' },
-      { x: 5620, y: 110, code: 'B' },
-      { x: 6640, y: 116, code: 'L' },
-    ],
-    bombPickup: { x: 2740, y: 188 },
-    miniBoss: {
-      triggerX: 3380,
-      name: 'INFERNO INTERCEPTOR',
-      subtitle: 'SMELTER HEAVY GUNSHIP',
-      kind: 'interceptor',
-      hp: 38,
-    },
-    ambush: {
-      triggerX: 3380,
-      title: 'AMBUSH DETECTED',
-      subtitle: 'SMELTER HEAVY VANGUARD',
-      spawns: [
-        { kind: 'shield_trooper', x: 3260, y: 396, patrolWidth: 110 },
-        { kind: 'trooper', x: 3860, y: 396, patrolWidth: 120 },
-        { kind: 'drone', x: 3580, y: 170 },
-        { kind: 'jetpack', x: 3920, y: 185 },
-        { kind: 'elite_mech', x: 3980, y: 396, patrolWidth: 140 },
-      ],
-    },
-    enemies: [
-      { kind: 'shield_trooper', x: 420, y: 396, patrolWidth: 110 },
-      { kind: 'turret', x: 560, y: 260 },
-      { kind: 'drone', x: 760, y: 205 },
-      { kind: 'shield_trooper', x: 1240, y: 296, patrolWidth: 100 },
-      { kind: 'trooper', x: 1460, y: 396, patrolWidth: 140 },
-      { kind: 'drone', x: 1920, y: 195 },
-      { kind: 'elite_mech', x: 2432, y: 364, patrolWidth: 150 },
-      { kind: 'turret', x: 2760, y: 212 },
-      { kind: 'shield_trooper', x: 2860, y: 364, patrolWidth: 100 },
-      { kind: 'turret', x: 3620, y: 232 },
-      { kind: 'drone', x: 4380, y: 190 },
-      { kind: 'shield_trooper', x: 4540, y: 364, patrolWidth: 120 },
-      { kind: 'turret', x: 4800, y: 212 },
-      { kind: 'drone', x: 5260, y: 195 },
-      { kind: 'elite_mech', x: 5720, y: 396, patrolWidth: 160 },
-      { kind: 'jetpack', x: 6040, y: 175 },
-      { kind: 'shield_trooper', x: 6520, y: 364, patrolWidth: 120 },
-      { kind: 'turret', x: 6580, y: 272 },
-    ],
-  },
-  {
+    name: 'VERDANT CANOPY',
+    subtitle: 'SECTOR 02 // BIO-JUNGLE PERIMETER',
+    bossName: 'STALKER HYDRA-02',
+    bossSubtitle: 'CANOPY SIEGE CARRIER',
+    length: 7300,
+    bgKey: 'bg_jungle',
+    bgmTrack: 'jungle',
+    musicRate: 1.0,
+    motif: 'jungle',
+    palette: PAL_JUNGLE,
+    seed: 202,
+    enemyPool: ['trooper', 'acid_mutant', 'bio_pod', 'drone', 'turret'],
+    hazardKind: 'none',
+    pitHazard: 'acid',
+    hasBridges: true,
+    hasHoverbike: false,
+    miniBossName: 'CANOPY INTERCEPTOR',
+    miniBossSub: 'JUNGLE RECON GUNSHIP',
+    miniBossKind: 'interceptor',
+    ambushSub: 'XENO-FLORA AMBUSH WAVE',
+    weapons: ['S', 'H', 'R', 'L'],
+  }),
+  // 03 — VERTICAL CLIMB
+  buildVerticalStage({
     id: 3,
+    name: 'CASCADE WATERFALL',
+    subtitle: 'SECTOR 03 // HYDRO-CLIFF ASCENT',
+    bossName: 'TORRENT WYVERN MK-I',
+    bossSubtitle: 'HYDRO-TURBINE ASSAULT DRONE',
+    worldHeight: 2850,
+    bgKey: 'bg_waterfall',
+    bgmTrack: 'ascent',
+    musicRate: 0.98,
+    motif: 'waterfall',
+    palette: PAL_WATERFALL,
+    seed: 303,
+    enemyPool: ['drone', 'jetpack', 'turret', 'trooper'],
+    hazardKind: 'steam',
+    miniBossName: 'CASCADE VALKYRIE',
+    miniBossSub: 'WATERFALL AERIAL WARDEN',
+    miniBossKind: 'valkyrie',
+    weapons: ['S', 'H', 'L', 'R'],
+  }),
+  // 04
+  buildHorizontalStage({
+    id: 4,
+    name: 'SOLAR HIGHLANDS',
+    subtitle: 'SECTOR 04 // RIDGE CANYON PASS',
+    bossName: 'MESA RAIL SENTINEL',
+    bossSubtitle: 'HIGHLAND ARTILLERY MECH',
+    length: 7400,
+    bgKey: 'bg_highlands',
+    bgmTrack: 'stage',
+    musicRate: 1.03,
+    motif: 'highlands',
+    palette: PAL_HIGHLANDS,
+    windForceX: -28,
+    seed: 404,
+    enemyPool: ['trooper', 'shield_trooper', 'jetpack', 'turret', 'mini_tank'],
+    hazardKind: 'steam',
+    pitHazard: 'none',
+    hasBridges: true,
+    hasHoverbike: true,
+    miniBossName: 'CANYON JUGGERNAUT',
+    miniBossSub: 'RIDGE ARMORED PATROL',
+    miniBossKind: 'juggernaut',
+    ambushSub: 'HIGHLAND SNIPER UNIT',
+    weapons: ['R', 'S', 'H', 'L'],
+  }),
+  // 05
+  buildHorizontalStage({
+    id: 5,
+    name: 'IRON BASTION',
+    subtitle: 'SECTOR 05 // FORTIFIED OUTER WALL',
+    bossName: 'BASTION CORE TITAN',
+    bossSubtitle: 'FORTRESS ARTILLERY NODE',
+    length: 7500,
+    bgKey: 'bg_fortress',
+    bgmTrack: 'fortress',
+    musicRate: 0.98,
+    motif: 'fortress',
+    palette: PAL_FORTRESS,
+    seed: 505,
+    enemyPool: ['shield_trooper', 'mini_tank', 'turret', 'elite_mech', 'trooper'],
+    hazardKind: 'laser_gate',
+    pitHazard: 'none',
+    hasBridges: false,
+    hasHoverbike: false,
+    miniBossName: 'WALLBREAKER MECH',
+    miniBossSub: 'BASTION GATE ENFORCER',
+    miniBossKind: 'juggernaut',
+    ambushSub: 'GARRISON HEAVY PLATOON',
+    weapons: ['L', 'S', 'R', 'H'],
+  }),
+  // 06 — VERTICAL CLIMB
+  buildVerticalStage({
+    id: 6,
+    name: 'CLIFFSIDE SPIRE',
+    subtitle: 'SECTOR 06 // HIGHLAND VERTICAL CLIMB',
+    bossName: 'TALON-6 SKYBREAKER',
+    bossSubtitle: 'CLIFFSIDE ASSAULT CORVETTE',
+    worldHeight: 3000,
+    bgKey: 'bg_highlands',
+    bgmTrack: 'ascent',
+    musicRate: 1.02,
+    motif: 'highlands',
+    palette: PAL_HIGHLANDS,
+    windForceX: -24,
+    seed: 606,
+    enemyPool: ['jetpack', 'drone', 'turret', 'shield_trooper'],
+    hazardKind: 'steam',
+    miniBossName: 'SPIRE INTERCEPTOR',
+    miniBossSub: 'CLIFF WATCH GUNSHIP',
+    miniBossKind: 'interceptor',
+    weapons: ['H', 'S', 'R', 'L'],
+  }),
+  // 07
+  buildHorizontalStage({
+    id: 7,
+    name: 'MAGMA FORGE',
+    subtitle: 'SECTOR 07 // GEOTHERMAL SMELTER',
+    bossName: 'PYRODRAKE MK-IX',
+    bossSubtitle: 'THERMAL FORGE DRAGON',
+    length: 7600,
+    bgKey: 'bg_stage_2',
+    bgmTrack: 'fortress',
+    musicRate: 1.01,
+    motif: 'foundry',
+    palette: PAL_FOUNDRY,
+    seed: 707,
+    enemyPool: ['shield_trooper', 'turret', 'drone', 'elite_mech', 'mini_tank'],
+    hazardKind: 'steam',
+    pitHazard: 'magma',
+    hasBridges: true,
+    hasHoverbike: false,
+    miniBossName: 'INFERNO INTERCEPTOR',
+    miniBossSub: 'SMELTER HEAVY GUNSHIP',
+    miniBossKind: 'interceptor',
+    ambushSub: 'SMELTER HEAVY VANGUARD',
+    weapons: ['R', 'S', 'H', 'L'],
+  }),
+  // 08
+  buildHorizontalStage({
+    id: 8,
+    name: 'SYNDICATE COMPOUND',
+    subtitle: 'SECTOR 08 // ENEMY TACTICAL HOUSE',
+    bossName: 'ENFORCER-8 ARBITER',
+    bossSubtitle: 'COMPOUND SECURITY SENTINEL',
+    length: 7600,
+    bgKey: 'bg_compound',
+    bgmTrack: 'fortress',
+    musicRate: 1.04,
+    motif: 'compound',
+    palette: PAL_COMPOUND,
+    seed: 808,
+    enemyPool: ['trooper', 'shield_trooper', 'turret', 'mini_tank', 'elite_mech'],
+    hazardKind: 'laser_gate',
+    pitHazard: 'none',
+    hasBridges: false,
+    hasHoverbike: false,
+    miniBossName: 'COMPOUND WARDEN',
+    miniBossSub: 'INNER HOUSE GUARD',
+    miniBossKind: 'juggernaut',
+    ambushSub: 'TACTICAL HOUSE STRIKE TEAM',
+    weapons: ['L', 'R', 'S', 'H'],
+  }),
+  // 09
+  buildHorizontalStage({
+    id: 9,
     name: 'CRYO-REACTOR',
-    subtitle: 'SECTOR 03 // SUB-ZERO COOLANT PLANT',
+    subtitle: 'SECTOR 09 // SUB-ZERO COOLANT PLANT',
     bossName: 'GLACIALIS MK-III',
     bossSubtitle: 'CRYO-CARRIER GUNSHIP',
-    length: 7040,
-    arenaX: 6300,
+    length: 7400,
+    bgKey: 'bg_stage_3',
+    bgmTrack: 'stage',
+    musicRate: 0.96,
     motif: 'cryo',
-    frictionMultiplier: 0.24,
-    windForceX: 0,
-    palette: {
-      skyTop: 0x07172b,
-      skyBottom: 0x163859,
-      farColor: 0x1e4d73,
-      midColor: 0x2c6b96,
-      accent: 0x67e8f9,
-      accentHex: '#67e8f9',
-      groundTop: 0xe0f2fe,
-      groundFill: 0x1e3a5f,
-      platformColor: 0x7dd3fc,
-      hazardColor: 0xa5f3fc,
-    },
-    groundSegments: [
-      { x: 0, w: 768, y: 396 },
-      { x: 960, w: 576, y: 364 },
-      { x: 1728, w: 800, y: 396 },
-      { x: 2720, w: 896, y: 364 },
-      { x: 3808, w: 672, y: 396 },
-      { x: 4672, w: 640, y: 332 },
-      { x: 5504, w: 672, y: 396 },
-      { x: 6240, w: 800, y: 396 },
-    ],
-    bridges: [],
-    landmines: [
-      { x: 380, y: 396 },
-      { x: 1240, y: 364 },
-      { x: 2040, y: 396 },
-      { x: 3040, y: 364 },
-      { x: 4120, y: 396 },
-      { x: 4960, y: 332 },
-      { x: 5780, y: 396 },
-    ],
-    platforms: [
-      { x: 280, y: 316, w: 192, oneWay: true, icy: true },
-      { x: 560, y: 248, w: 160, oneWay: true, icy: true },
-      { x: 800, y: 316, w: 128, oneWay: true, icy: true },
-      { x: 1088, y: 272, w: 192, oneWay: true, icy: true },
-      { x: 1360, y: 208, w: 160, oneWay: true, icy: true },
-      { x: 1580, y: 320, w: 128, oneWay: true, icy: true },
-      { x: 1880, y: 288, w: 192, oneWay: true, icy: true },
-      { x: 2200, y: 224, w: 192, oneWay: true, icy: true },
-      { x: 2540, y: 316, w: 160, oneWay: true, icy: true },
-      // Mid-stage cryo plaza
-      { x: 2860, y: 276, w: 192, oneWay: true, icy: true },
-      { x: 3140, y: 212, w: 224, oneWay: true, icy: true },
-      { x: 3440, y: 276, w: 160, oneWay: true, icy: true },
-      { x: 3648, y: 324, w: 128, oneWay: true, icy: true, moving: { dx: 48, dy: 0, speed: 60 } },
-      // Glacial ridge climb
-      { x: 3960, y: 296, w: 192, oneWay: true, icy: true },
-      { x: 4240, y: 236, w: 192, oneWay: true, icy: true },
-      { x: 4512, y: 316, w: 128, oneWay: true, icy: true, moving: { dx: 0, dy: 44, speed: 56 } },
-      { x: 4820, y: 244, w: 192, oneWay: true, icy: true },
-      { x: 5120, y: 192, w: 160, oneWay: true, icy: true },
-      { x: 5344, y: 312, w: 128, oneWay: true, icy: true },
-      { x: 5680, y: 288, w: 192, oneWay: true, icy: true },
-      { x: 5980, y: 232, w: 160, oneWay: true, icy: true },
-    ],
-    arenaPlatforms: [
-      { x: 6340, y: 304, w: 160, oneWay: true, icy: true },
-      { x: 6700, y: 304, w: 160, oneWay: true, icy: true },
-    ],
-    hazards: [],
-    supplyPods: [
-      { x: 540, y: 116, code: 'S' },
-      { x: 2100, y: 110, code: 'H' },
-      { x: 3320, y: 112, code: 'L' },
-      { x: 4920, y: 106, code: 'B' },
-      { x: 5880, y: 114, code: 'R' },
-    ],
-    bombPickup: { x: 2260, y: 200 },
-    hoverbikeZone: { startX: 1760, endX: 2820 },
-    miniBoss: {
-      triggerX: 2980,
-      name: 'CRYO-VALKYRIE COMMANDER',
-      subtitle: 'GLACIAL EXO-ASSAULT LEADER',
-      kind: 'valkyrie',
-      hp: 40,
-    },
-    ambush: {
-      triggerX: 2980,
-      title: 'AMBUSH DETECTED',
-      subtitle: 'GLACIAL CRYO-EXO STRIKE TEAM',
-      spawns: [
-        { kind: 'shield_trooper', x: 2840, y: 364, patrolWidth: 120 },
-        { kind: 'jetpack', x: 3180, y: 160 },
-        { kind: 'jetpack', x: 3420, y: 175 },
-        { kind: 'drone', x: 3540, y: 190 },
-        { kind: 'elite_mech', x: 3500, y: 364, patrolWidth: 140 },
-      ],
-    },
-    enemies: [
-      { kind: 'jetpack', x: 480, y: 200 },
-      { kind: 'turret', x: 640, y: 248 },
-      { kind: 'shield_trooper', x: 1120, y: 364, patrolWidth: 140 },
-      { kind: 'jetpack', x: 1320, y: 170 },
-      { kind: 'drone', x: 1520, y: 195 },
-      { kind: 'turret', x: 1840, y: 396 },
-      { kind: 'elite_mech', x: 2080, y: 396, patrolWidth: 150 },
-      { kind: 'jetpack', x: 2280, y: 185 },
-      { kind: 'shield_trooper', x: 2420, y: 396, patrolWidth: 110 },
-      { kind: 'turret', x: 3240, y: 212 },
-      { kind: 'trooper', x: 4000, y: 396, patrolWidth: 150 },
-      { kind: 'jetpack', x: 4320, y: 180 },
-      { kind: 'elite_mech', x: 4920, y: 332, patrolWidth: 160 },
-      { kind: 'turret', x: 5200, y: 192 },
-      { kind: 'shield_trooper', x: 5660, y: 396, patrolWidth: 140 },
-      { kind: 'drone', x: 5840, y: 185 },
-      { kind: 'turret', x: 6040, y: 232 },
-    ],
-  },
-  {
-    id: 4,
+    palette: PAL_CRYO,
+    frictionMultiplier: 0.26,
+    seed: 909,
+    enemyPool: ['jetpack', 'turret', 'shield_trooper', 'drone', 'elite_mech'],
+    hazardKind: 'none',
+    pitHazard: 'none',
+    hasBridges: false,
+    hasHoverbike: true,
+    miniBossName: 'CRYO-VALKYRIE',
+    miniBossSub: 'GLACIAL EXO COMMANDER',
+    miniBossKind: 'valkyrie',
+    ambushSub: 'GLACIAL CRYO STRIKE TEAM',
+    weapons: ['S', 'H', 'L', 'R'],
+  }),
+  // 10 — VERTICAL CLIMB
+  buildVerticalStage({
+    id: 10,
+    name: 'REACTOR SHAFT',
+    subtitle: 'SECTOR 10 // VERTICAL ELEVATOR ASCENT',
+    bossName: 'VOLT-CORE SENTINEL',
+    bossSubtitle: 'SHAFT REACTOR GYRO-CORE',
+    worldHeight: 3150,
+    bgKey: 'bg_stage_1',
+    bgmTrack: 'ascent',
+    musicRate: 1.05,
+    motif: 'elevator',
+    palette: PAL_ELEVATOR,
+    seed: 1010,
+    enemyPool: ['drone', 'jetpack', 'turret', 'shield_trooper'],
+    hazardKind: 'laser_gate',
+    miniBossName: 'SHAFT GUARDIAN',
+    miniBossSub: 'ELEVATOR SECURITY DRONE',
+    miniBossKind: 'valkyrie',
+    weapons: ['L', 'H', 'S', 'R'],
+  }),
+  // 11
+  buildHorizontalStage({
+    id: 11,
+    name: 'THORNWOOD DEPOT',
+    subtitle: 'SECTOR 11 // JUNGLE MUNITIONS BASE',
+    bossName: 'VENOM STRIDER-11',
+    bossSubtitle: 'JUNGLE HEAVY SIEGE WALKER',
+    length: 7800,
+    bgKey: 'bg_jungle',
+    bgmTrack: 'jungle',
+    musicRate: 1.04,
+    motif: 'jungle',
+    palette: PAL_JUNGLE,
+    seed: 1111,
+    enemyPool: ['acid_mutant', 'bio_pod', 'mini_tank', 'trooper', 'drone'],
+    hazardKind: 'steam',
+    pitHazard: 'acid',
+    hasBridges: true,
+    hasHoverbike: false,
+    miniBossName: 'THORNWOOD MECH',
+    miniBossSub: 'BIO-MUNITIONS ENFORCER',
+    miniBossKind: 'juggernaut',
+    ambushSub: 'CANOPY RAID SQUAD',
+    weapons: ['S', 'R', 'H', 'L'],
+  }),
+  // 12
+  buildHorizontalStage({
+    id: 12,
+    name: 'STORM SPIRE',
+    subtitle: 'SECTOR 12 // ATMOSPHERIC ION TOWER',
+    bossName: 'VOLTAIC GYRO-CORE',
+    bossSubtitle: 'ELECTROMAGNETIC SENTINEL',
+    length: 7800,
+    bgKey: 'bg_stage_5',
+    bgmTrack: 'stage',
+    musicRate: 1.05,
+    motif: 'storm',
+    palette: PAL_STORM,
+    windForceX: -32,
+    seed: 1212,
+    enemyPool: ['jetpack', 'turret', 'elite_mech', 'shield_trooper', 'drone'],
+    hazardKind: 'laser_gate',
+    pitHazard: 'none',
+    hasBridges: true,
+    hasHoverbike: false,
+    miniBossName: 'STORMHAWK ACE',
+    miniBossSub: 'ION AERIAL GUNSHIP',
+    miniBossKind: 'interceptor',
+    ambushSub: 'ION AERIAL STRIKE SQUAD',
+    weapons: ['H', 'R', 'S', 'L'],
+  }),
+  // 13 — VERTICAL CLIMB
+  buildVerticalStage({
+    id: 13,
+    name: 'TWIN FALLS CITADEL',
+    subtitle: 'SECTOR 13 // WATERFALL CITADEL CLIMB',
+    bossName: 'HYDRO-DRAKE MK-IV',
+    bossSubtitle: 'CASCADE FORTRESS WYVERN',
+    worldHeight: 3300,
+    bgKey: 'bg_waterfall',
+    bgmTrack: 'ascent',
+    musicRate: 1.0,
+    motif: 'waterfall',
+    palette: PAL_WATERFALL,
+    seed: 1313,
+    enemyPool: ['jetpack', 'drone', 'turret', 'acid_mutant'],
+    hazardKind: 'steam',
+    miniBossName: 'HYDRO VALKYRIE',
+    miniBossSub: 'CATARACT DEFENSE LEADER',
+    miniBossKind: 'valkyrie',
+    weapons: ['S', 'L', 'H', 'R'],
+  }),
+  // 14
+  buildHorizontalStage({
+    id: 14,
     name: 'CYBERNETIC VAULT',
-    subtitle: 'SECTOR 04 // NEON DATA CITADEL',
+    subtitle: 'SECTOR 14 // NEON DATA CITADEL',
     bossName: 'APEX-4 RAIL SENTINEL',
     bossSubtitle: 'SKYBRIDGE ENFORCER MECH',
-    length: 7860,
-    arenaX: 7120,
+    length: 7900,
+    bgKey: 'bg_stage_4',
+    bgmTrack: 'stage',
+    musicRate: 1.02,
     motif: 'towers',
-    frictionMultiplier: 1.0,
-    windForceX: 0,
-    palette: {
-      skyTop: 0x090b1d,
-      skyBottom: 0x1a153a,
-      farColor: 0x262159,
-      midColor: 0x3730a3,
-      accent: 0x38bdf8,
-      accentHex: '#38bdf8',
-      groundTop: 0x38bdf8,
-      groundFill: 0x161b33,
-      platformColor: 0xe879f9,
-      hazardColor: 0xe879f9,
-    },
-    groundSegments: [
-      { x: 0, w: 672, y: 396 },
-      { x: 832, w: 512, y: 396 },
-      { x: 1856, w: 640, y: 364 },
-      { x: 2656, w: 672, y: 396 },
-      { x: 3488, w: 928, y: 364 },
-      { x: 4928, w: 640, y: 396 },
-      { x: 5728, w: 576, y: 364 },
-      { x: 6464, w: 512, y: 396 },
-      { x: 7060, w: 800, y: 396 },
-    ],
-    bridges: [
-      { x: 1344, y: 396, segments: 8, segmentWidth: 64 },
-      { x: 4416, y: 364, segments: 8, segmentWidth: 64 },
-    ],
-    landmines: [
-      { x: 340, y: 396 },
-      { x: 1020, y: 396 },
-      { x: 2140, y: 364 },
-      { x: 2980, y: 396 },
-      { x: 3860, y: 364 },
-      { x: 5220, y: 396 },
-      { x: 6020, y: 364 },
-      { x: 6700, y: 396 },
-    ],
-    platforms: [
-      { x: 260, y: 312, w: 160, oneWay: true },
-      { x: 480, y: 228, w: 160, oneWay: true },
-      { x: 696, y: 320, w: 128, oneWay: true },
-      { x: 960, y: 292, w: 192, oneWay: true },
-      { x: 1160, y: 204, w: 160, oneWay: true },
-      { x: 2012, y: 276, w: 192, oneWay: true },
-      { x: 2240, y: 196, w: 160, oneWay: true },
-      { x: 2512, y: 316, w: 128, oneWay: true },
-      { x: 2820, y: 288, w: 192, oneWay: true },
-      { x: 3120, y: 224, w: 160, oneWay: true },
-      // Mid-stage vault security hub
-      { x: 3640, y: 272, w: 192, oneWay: true },
-      { x: 3920, y: 204, w: 224, oneWay: true },
-      { x: 4220, y: 272, w: 160, oneWay: true },
-      // Zone 4
-      { x: 5060, y: 304, w: 192, oneWay: true },
-      { x: 5320, y: 220, w: 160, oneWay: true },
-      { x: 5584, y: 308, w: 128, oneWay: true },
-      { x: 5860, y: 268, w: 192, oneWay: true },
-      { x: 6100, y: 196, w: 160, oneWay: true },
-      { x: 6320, y: 316, w: 128, oneWay: true },
-      { x: 6600, y: 288, w: 192, oneWay: true },
-    ],
-    arenaPlatforms: [
-      { x: 7160, y: 304, w: 128, oneWay: true },
-      { x: 7380, y: 244, w: 128, oneWay: true },
-      { x: 7600, y: 304, w: 128, oneWay: true },
-    ],
-    hazards: [
-      { kind: 'laser_gate', x: 560, y: 300, w: 20, h: 96, periodMs: 2400 },
-      { kind: 'laser_gate', x: 1200, y: 300, w: 20, h: 96, periodMs: 2200 },
-      { kind: 'laser_gate', x: 2320, y: 268, w: 20, h: 96, periodMs: 2100 },
-      { kind: 'laser_gate', x: 3760, y: 268, w: 20, h: 96, periodMs: 2000 },
-      { kind: 'laser_gate', x: 5420, y: 300, w: 20, h: 96, periodMs: 2000 },
-      { kind: 'laser_gate', x: 6220, y: 268, w: 20, h: 96, periodMs: 1900 },
-    ],
-    supplyPods: [
-      { x: 600, y: 118, code: 'L' },
-      { x: 2280, y: 112, code: 'S' },
-      { x: 3880, y: 112, code: 'R' },
-      { x: 5280, y: 108, code: 'B' },
-      { x: 6680, y: 116, code: 'H' },
-    ],
-    bombPickup: { x: 2900, y: 264 },
-    miniBoss: {
-      triggerX: 3680,
-      name: 'VAULT WARDEN MECH',
-      subtitle: 'CYBER-LOCKDOWN JUGGERNAUT',
-      kind: 'juggernaut',
-      hp: 42,
-    },
-    ambush: {
-      triggerX: 3680,
-      title: 'AMBUSH DETECTED',
-      subtitle: 'VAULT SECURITY LOCKDOWN UNIT',
-      spawns: [
-        { kind: 'shield_trooper', x: 3560, y: 364, patrolWidth: 120 },
-        { kind: 'trooper', x: 4220, y: 364, patrolWidth: 130 },
-        { kind: 'jetpack', x: 3920, y: 165 },
-        { kind: 'drone', x: 4160, y: 185 },
-        { kind: 'elite_mech', x: 4280, y: 364, patrolWidth: 140 },
-      ],
-    },
-    enemies: [
-      { kind: 'trooper', x: 420, y: 396, patrolWidth: 130 },
-      { kind: 'turret', x: 540, y: 228 },
-      { kind: 'drone', x: 760, y: 190 },
-      { kind: 'shield_trooper', x: 1020, y: 292, patrolWidth: 120 },
-      { kind: 'jetpack', x: 1600, y: 175 },
-      { kind: 'turret', x: 2092, y: 276 },
-      { kind: 'drone', x: 2312, y: 165 },
-      { kind: 'elite_mech', x: 2880, y: 396, patrolWidth: 140 },
-      { kind: 'jetpack', x: 3180, y: 185 },
-      { kind: 'turret', x: 4020, y: 204 },
-      { kind: 'drone', x: 4680, y: 190 },
-      { kind: 'shield_trooper', x: 5160, y: 396, patrolWidth: 130 },
-      { kind: 'turret', x: 5400, y: 220 },
-      { kind: 'elite_mech', x: 5940, y: 364, patrolWidth: 150 },
-      { kind: 'turret', x: 6180, y: 196 },
-      { kind: 'jetpack', x: 6680, y: 175 },
-      { kind: 'shield_trooper', x: 6760, y: 396, patrolWidth: 120 },
-    ],
-  },
-  {
-    id: 5,
-    name: 'STORM SPIRE',
-    subtitle: 'SECTOR 05 // ATMOSPHERIC ION TOWER',
-    bossName: 'VOLTAIC CORE SENTINEL',
-    bossSubtitle: 'ELECTROMAGNETIC GYRO-CORE',
-    length: 7780,
-    arenaX: 7040,
-    motif: 'storm',
-    frictionMultiplier: 1.0,
-    windForceX: 0,
-    palette: {
-      skyTop: 0x0a1124,
-      skyBottom: 0x172546,
-      farColor: 0x1e355e,
-      midColor: 0x2b4a7a,
-      accent: 0x38bdf8,
-      accentHex: '#38bdf8',
-      groundTop: 0x0ea5e9,
-      groundFill: 0x111c33,
-      platformColor: 0xfbbf24,
-      hazardColor: 0x38bdf8,
-    },
-    groundSegments: [
-      { x: 0, w: 672, y: 396 },
-      { x: 896, w: 512, y: 396 },
-      { x: 1920, w: 576, y: 364 },
-      { x: 2720, w: 512, y: 396 },
-      { x: 3392, w: 960, y: 364 },
-      { x: 4864, w: 640, y: 396 },
-      { x: 5728, w: 576, y: 364 },
-      { x: 6496, w: 416, y: 396 },
-      { x: 6980, w: 800, y: 396 },
-    ],
-    bridges: [
-      { x: 1408, y: 396, segments: 8, segmentWidth: 64 },
-      { x: 4352, y: 364, segments: 8, segmentWidth: 64 },
-    ],
-    landmines: [
-      { x: 360, y: 396 },
-      { x: 1100, y: 396 },
-      { x: 2180, y: 364 },
-      { x: 2980, y: 396 },
-      { x: 3820, y: 364 },
-      { x: 5180, y: 396 },
-      { x: 6020, y: 364 },
-      { x: 6700, y: 396 },
-    ],
-    platforms: [
-      { x: 280, y: 312, w: 128, oneWay: true },
-      { x: 704, y: 332, w: 160, oneWay: true },
-      { x: 1020, y: 288, w: 160, oneWay: true },
-      { x: 1260, y: 220, w: 128, oneWay: true },
-      { x: 2108, y: 272, w: 160, oneWay: true },
-      { x: 2528, y: 320, w: 160, oneWay: true },
-      { x: 2860, y: 288, w: 160, oneWay: true },
-      { x: 3260, y: 320, w: 128, oneWay: true },
-      // Mid-stage ion spire ambush
-      { x: 3560, y: 276, w: 192, oneWay: true },
-      { x: 3840, y: 208, w: 224, oneWay: true },
-      { x: 4140, y: 276, w: 160, oneWay: true },
-      // Zone 4
-      { x: 5040, y: 304, w: 192, oneWay: true },
-      { x: 5300, y: 236, w: 160, oneWay: true },
-      { x: 5536, y: 320, w: 160, oneWay: true, moving: { dx: 56, dy: 0, speed: 66 } },
-      { x: 5860, y: 268, w: 192, oneWay: true },
-      { x: 6120, y: 204, w: 160, oneWay: true },
-      { x: 6336, y: 320, w: 128, oneWay: true },
-      { x: 6620, y: 288, w: 192, oneWay: true },
-    ],
-    arenaPlatforms: [
-      { x: 7120, y: 308, w: 128, oneWay: true },
-      { x: 7540, y: 308, w: 128, oneWay: true },
-    ],
-    hazards: [
-      { kind: 'laser_gate', x: 520, y: 300, w: 20, h: 96, periodMs: 2400 },
-      { kind: 'steam', x: 1220, y: 308, w: 40, h: 88, periodMs: 2200 },
-      { kind: 'steam', x: 2320, y: 276, w: 40, h: 88, periodMs: 2100 },
-      { kind: 'laser_gate', x: 2960, y: 300, w: 20, h: 96, periodMs: 2000 },
-      { kind: 'steam', x: 3960, y: 276, w: 40, h: 88, periodMs: 2000 },
-      { kind: 'laser_gate', x: 5380, y: 300, w: 20, h: 96, periodMs: 1900 },
-      { kind: 'steam', x: 6040, y: 276, w: 40, h: 88, periodMs: 1900 },
-    ],
-    supplyPods: [
-      { x: 620, y: 118, code: 'H' },
-      { x: 2360, y: 114, code: 'R' },
-      { x: 3820, y: 112, code: 'S' },
-      { x: 5260, y: 112, code: 'B' },
-      { x: 6600, y: 116, code: 'L' },
-    ],
-    bombPickup: { x: 2940, y: 264 },
-    miniBoss: {
-      triggerX: 3620,
-      name: 'STORMHAWK INTERCEPTOR',
-      subtitle: 'ION SPIRE AERIAL GUNSHIP',
-      kind: 'interceptor',
-      hp: 44,
-    },
-    ambush: {
-      triggerX: 3620,
-      title: 'AMBUSH DETECTED',
-      subtitle: 'ION SPIRE AERIAL STRIKE SQUAD',
-      spawns: [
-        { kind: 'trooper', x: 3500, y: 364, patrolWidth: 140 },
-        { kind: 'jetpack', x: 3780, y: 155 },
-        { kind: 'jetpack', x: 4060, y: 175 },
-        { kind: 'shield_trooper', x: 4160, y: 364, patrolWidth: 120 },
-        { kind: 'elite_mech', x: 4220, y: 364, patrolWidth: 130 },
-      ],
-    },
-    enemies: [
-      { kind: 'trooper', x: 460, y: 396, patrolWidth: 140 },
-      { kind: 'jetpack', x: 760, y: 195 },
-      { kind: 'turret', x: 1060, y: 288 },
-      { kind: 'elite_mech', x: 2060, y: 364, patrolWidth: 150 },
-      { kind: 'jetpack', x: 2260, y: 180 },
-      { kind: 'shield_trooper', x: 2860, y: 396, patrolWidth: 110 },
-      { kind: 'turret', x: 2940, y: 288 },
-      { kind: 'drone', x: 3100, y: 185 },
-      { kind: 'turret', x: 3920, y: 208 },
-      { kind: 'drone', x: 4620, y: 195 },
-      { kind: 'shield_trooper', x: 5120, y: 396, patrolWidth: 130 },
-      { kind: 'turret', x: 5380, y: 236 },
-      { kind: 'elite_mech', x: 5900, y: 364, patrolWidth: 150 },
-      { kind: 'turret', x: 6200, y: 204 },
-      { kind: 'jetpack', x: 6620, y: 175 },
-      { kind: 'drone', x: 6820, y: 185 },
-    ],
-  },
-  {
-    id: 6,
+    palette: PAL_TOWERS,
+    seed: 1414,
+    enemyPool: ['turret', 'drone', 'shield_trooper', 'elite_mech', 'mini_tank'],
+    hazardKind: 'laser_gate',
+    pitHazard: 'none',
+    hasBridges: true,
+    hasHoverbike: false,
+    miniBossName: 'VAULT WARDEN',
+    miniBossSub: 'CYBER-LOCKDOWN MECH',
+    miniBossKind: 'juggernaut',
+    ambushSub: 'DATA VAULT LOCKDOWN UNIT',
+    weapons: ['L', 'S', 'R', 'H'],
+  }),
+  // 15
+  buildHorizontalStage({
+    id: 15,
+    name: 'GARRISON STRONGHOLD',
+    subtitle: 'SECTOR 15 // ENEMY ARMORY HOUSE',
+    bossName: 'IRON WARDEN MK-V',
+    bossSubtitle: 'ARMORY COMMAND DREADNOUGHT',
+    length: 8000,
+    bgKey: 'bg_compound',
+    bgmTrack: 'fortress',
+    musicRate: 0.99,
+    motif: 'compound',
+    palette: PAL_COMPOUND,
+    seed: 1515,
+    enemyPool: ['mini_tank', 'shield_trooper', 'turret', 'elite_mech', 'trooper'],
+    hazardKind: 'laser_gate',
+    pitHazard: 'none',
+    hasBridges: false,
+    hasHoverbike: false,
+    miniBossName: 'ARMORY JUGGERNAUT',
+    miniBossSub: 'HEAVY BUNKER DEFENDER',
+    miniBossKind: 'juggernaut',
+    ambushSub: 'ARMORY SHOCK TROOPS',
+    weapons: ['R', 'L', 'S', 'H'],
+  }),
+  // 16
+  buildHorizontalStage({
+    id: 16,
     name: 'ORBITAL SHIPYARD',
-    subtitle: 'SECTOR 06 // STRATOSPHERE DRYDOCK',
+    subtitle: 'SECTOR 16 // STRATOSPHERE DRYDOCK',
     bossName: 'AEGIS-9 INTERCEPTOR',
     bossSubtitle: 'HEAVY ASSAULT CORVETTE',
-    length: 7320,
-    arenaX: 6580,
+    length: 7800,
+    bgKey: 'bg_stage_6',
+    bgmTrack: 'stage',
+    musicRate: 1.06,
     motif: 'skytrain',
-    frictionMultiplier: 1.0,
-    windForceX: -36,
-    palette: {
-      skyTop: 0x141536,
-      skyBottom: 0x2b2963,
-      farColor: 0x3b367d,
-      midColor: 0x524691,
-      accent: 0xfbbf24,
-      accentHex: '#fbbf24',
-      groundTop: 0xf59e0b,
-      groundFill: 0x222244,
-      platformColor: 0xfde047,
-      hazardColor: 0xfbbf24,
-    },
-    groundSegments: [
-      { x: 0, w: 736, y: 396 },
-      { x: 864, w: 640, y: 396 },
-      { x: 1632, w: 608, y: 364 },
-      { x: 2368, w: 576, y: 396 },
-      { x: 3072, w: 864, y: 364 },
-      { x: 4064, w: 640, y: 396 },
-      { x: 4832, w: 672, y: 364 },
-      { x: 5632, w: 736, y: 396 },
-      { x: 6520, w: 800, y: 396 },
-    ],
-    bridges: [],
-    landmines: [
-      { x: 340, y: 396 },
-      { x: 1180, y: 396 },
-      { x: 1900, y: 364 },
-      { x: 2660, y: 396 },
-      { x: 3500, y: 364 },
-      { x: 4380, y: 396 },
-      { x: 5140, y: 364 },
-      { x: 5980, y: 396 },
-    ],
-    platforms: [
-      { x: 192, y: 304, w: 288, oneWay: true },
-      { x: 512, y: 244, w: 160, oneWay: true },
-      { x: 752, y: 328, w: 128, oneWay: true, moving: { dx: 56, dy: 0, speed: 68 } },
-      { x: 960, y: 296, w: 320, oneWay: true },
-      { x: 1312, y: 224, w: 128, oneWay: true },
-      { x: 1504, y: 324, w: 128, oneWay: true },
-      { x: 1728, y: 268, w: 320, oneWay: true },
-      { x: 2240, y: 324, w: 128, oneWay: true },
-      { x: 2480, y: 280, w: 288, oneWay: true },
-      { x: 2944, y: 324, w: 128, oneWay: true },
-      // Mid-stage shipyard carrier ambush
-      { x: 3220, y: 268, w: 256, oneWay: true },
-      { x: 3560, y: 204, w: 224, oneWay: true },
-      { x: 3936, y: 320, w: 128, oneWay: true, moving: { dx: 48, dy: 0, speed: 65 } },
-      // Upper dock gantries
-      { x: 4220, y: 296, w: 288, oneWay: true },
-      { x: 4540, y: 228, w: 160, oneWay: true },
-      { x: 4704, y: 320, w: 128, oneWay: true },
-      { x: 4980, y: 268, w: 288, oneWay: true },
-      { x: 5300, y: 204, w: 160, oneWay: true },
-      { x: 5504, y: 320, w: 128, oneWay: true },
-      { x: 5800, y: 296, w: 288, oneWay: true },
-      { x: 6160, y: 236, w: 160, oneWay: true },
-      { x: 6384, y: 320, w: 128, oneWay: true },
-    ],
-    arenaPlatforms: [
-      { x: 6620, y: 308, w: 160, oneWay: true },
-      { x: 6940, y: 308, w: 160, oneWay: true },
-    ],
-    hazards: [],
-    supplyPods: [
-      { x: 620, y: 118, code: 'R' },
-      { x: 2120, y: 114, code: 'S' },
-      { x: 3440, y: 108, code: 'H' },
-      { x: 4940, y: 112, code: 'B' },
-      { x: 6120, y: 114, code: 'L' },
-    ],
-    bombPickup: { x: 2600, y: 256 },
-    hoverbikeZone: { startX: 1660, endX: 2980 },
-    miniBoss: {
-      triggerX: 3320,
-      name: 'SKY-VALKYRIE ACE',
-      subtitle: 'DRYDOCK INTERCEPT WING LEADER',
-      kind: 'valkyrie',
-      hp: 46,
-    },
-    ambush: {
-      triggerX: 3320,
-      title: 'AMBUSH DETECTED',
-      subtitle: 'DRYDOCK INTERCEPT WING',
-      spawns: [
-        { kind: 'shield_trooper', x: 3180, y: 364, patrolWidth: 130 },
-        { kind: 'jetpack', x: 3460, y: 160 },
-        { kind: 'jetpack', x: 3740, y: 175 },
-        { kind: 'drone', x: 3820, y: 190 },
-        { kind: 'elite_mech', x: 3800, y: 364, patrolWidth: 140 },
-      ],
-    },
-    enemies: [
-      { kind: 'jetpack', x: 420, y: 185 },
-      { kind: 'turret', x: 580, y: 244 },
-      { kind: 'shield_trooper', x: 1040, y: 396, patrolWidth: 140 },
-      { kind: 'drone', x: 1260, y: 175 },
-      { kind: 'turret', x: 1920, y: 268 },
-      { kind: 'jetpack', x: 2040, y: 190 },
-      { kind: 'elite_mech', x: 2560, y: 396, patrolWidth: 150 },
-      { kind: 'turret', x: 2640, y: 280 },
-      { kind: 'drone', x: 2820, y: 170 },
-      { kind: 'turret', x: 3660, y: 204 },
-      { kind: 'trooper', x: 4320, y: 396, patrolWidth: 150 },
-      { kind: 'turret', x: 4620, y: 228 },
-      { kind: 'shield_trooper', x: 5060, y: 364, patrolWidth: 130 },
-      { kind: 'jetpack', x: 5360, y: 175 },
-      { kind: 'elite_mech', x: 5880, y: 396, patrolWidth: 150 },
-      { kind: 'turret', x: 6220, y: 236 },
-      { kind: 'drone', x: 6320, y: 170 },
-    ],
-  },
-  {
-    id: 7,
+    palette: PAL_SKYTRAIN,
+    windForceX: -38,
+    seed: 1616,
+    enemyPool: ['jetpack', 'turret', 'shield_trooper', 'drone', 'elite_mech'],
+    hazardKind: 'none',
+    pitHazard: 'none',
+    hasBridges: false,
+    hasHoverbike: true,
+    miniBossName: 'SKY-VALKYRIE ACE',
+    miniBossSub: 'DRYDOCK INTERCEPT WING',
+    miniBossKind: 'valkyrie',
+    ambushSub: 'DRYDOCK INTERCEPT WING',
+    weapons: ['R', 'S', 'H', 'L'],
+  }),
+  // 17
+  buildHorizontalStage({
+    id: 17,
+    name: 'OBSIDIAN FOUNDRY',
+    subtitle: 'SECTOR 17 // DEEP CORE REFINERY',
+    bossName: 'PYRODRAKE OMEGA',
+    bossSubtitle: 'CORE SMELTER WYVERN',
+    length: 8100,
+    bgKey: 'bg_stage_2',
+    bgmTrack: 'fortress',
+    musicRate: 1.03,
+    motif: 'foundry',
+    palette: PAL_FOUNDRY,
+    seed: 1717,
+    enemyPool: ['mini_tank', 'elite_mech', 'turret', 'jetpack', 'shield_trooper'],
+    hazardKind: 'steam',
+    pitHazard: 'magma',
+    hasBridges: true,
+    hasHoverbike: false,
+    miniBossName: 'CORE INTERCEPTOR',
+    miniBossSub: 'MAGMA DEFENSE GUNSHIP',
+    miniBossKind: 'interceptor',
+    ambushSub: 'CORE FOUNDRY HEAVY GUARD',
+    weapons: ['S', 'H', 'L', 'R'],
+  }),
+  // 18 — VERTICAL CLIMB
+  buildVerticalStage({
+    id: 18,
+    name: 'GLACIAL TOWER',
+    subtitle: 'SECTOR 18 // FROZEN SPIRE CLIMB',
+    bossName: 'GLACIALIS PRIME',
+    bossSubtitle: 'APEX CRYO-CARRIER',
+    worldHeight: 3450,
+    bgKey: 'bg_stage_3',
+    bgmTrack: 'ascent',
+    musicRate: 0.97,
+    motif: 'cryo',
+    palette: PAL_CRYO,
+    frictionMultiplier: 0.25,
+    windForceX: -22,
+    seed: 1818,
+    enemyPool: ['jetpack', 'drone', 'turret', 'shield_trooper'],
+    hazardKind: 'laser_gate',
+    miniBossName: 'FROST VALKYRIE',
+    miniBossSub: 'SUB-ZERO TOWER WARDEN',
+    miniBossKind: 'valkyrie',
+    weapons: ['H', 'S', 'L', 'R'],
+  }),
+  // 19
+  buildHorizontalStage({
+    id: 19,
     name: 'QUANTUM CORE',
-    subtitle: 'SECTOR 07 // SINGULARITY REACTOR',
-    bossName: 'CHRONO-7 QUANTUM ARBITER',
-    bossSubtitle: 'PHASE-SHIFT SENTINEL DRONE',
-    length: 8040,
-    arenaX: 7300,
+    subtitle: 'SECTOR 19 // SINGULARITY REACTOR',
+    bossName: 'CHRONO-7 ARBITER',
+    bossSubtitle: 'PHASE-SHIFT SENTINEL',
+    length: 8200,
+    bgKey: 'bg_stage_7',
+    bgmTrack: 'stage',
+    musicRate: 1.04,
     motif: 'quantum',
-    frictionMultiplier: 1.0,
-    windForceX: 0,
-    palette: {
-      skyTop: 0x0b0b21,
-      skyBottom: 0x1e1340,
-      farColor: 0x311b63,
-      midColor: 0x4c1d95,
-      accent: 0xa855f7,
-      accentHex: '#c084fc',
-      groundTop: 0xa855f7,
-      groundFill: 0x18132e,
-      platformColor: 0x22d3ee,
-      hazardColor: 0xc084fc,
-    },
-    groundSegments: [
-      { x: 0, w: 736, y: 396 },
-      { x: 928, w: 608, y: 396 },
-      { x: 2048, w: 672, y: 364 },
-      { x: 2912, w: 544, y: 396 },
-      { x: 3648, w: 896, y: 364 },
-      { x: 5056, w: 672, y: 396 },
-      { x: 5920, w: 608, y: 364 },
-      { x: 6720, w: 448, y: 396 },
-      { x: 7240, w: 800, y: 396 },
-    ],
-    bridges: [
-      { x: 1536, y: 396, segments: 8, segmentWidth: 64 },
-      { x: 4544, y: 364, segments: 8, segmentWidth: 64 },
-    ],
-    landmines: [
-      { x: 340, y: 396 },
-      { x: 1280, y: 396 },
-      { x: 2340, y: 364 },
-      { x: 3180, y: 396 },
-      { x: 4060, y: 364 },
-      { x: 5380, y: 396 },
-      { x: 6220, y: 364 },
-      { x: 6940, y: 396 },
-    ],
-    platforms: [
-      { x: 280, y: 312, w: 160, oneWay: true },
-      { x: 540, y: 252, w: 128, oneWay: true },
-      { x: 768, y: 328, w: 128, oneWay: true },
-      { x: 1080, y: 292, w: 192, oneWay: true },
-      { x: 1380, y: 232, w: 160, oneWay: true },
-      { x: 2200, y: 276, w: 192, oneWay: true },
-      { x: 2500, y: 220, w: 160, oneWay: true },
-      { x: 2752, y: 320, w: 128, oneWay: true },
-      { x: 3060, y: 292, w: 192, oneWay: true },
-      { x: 3488, y: 316, w: 128, oneWay: true },
-      // Mid-stage bio-containment breach
-      { x: 3820, y: 272, w: 192, oneWay: true },
-      { x: 4100, y: 204, w: 224, oneWay: true },
-      { x: 4380, y: 272, w: 128, oneWay: true },
-      // Zone 4
-      { x: 5220, y: 304, w: 192, oneWay: true },
-      { x: 5480, y: 232, w: 160, oneWay: true },
-      { x: 5760, y: 312, w: 128, oneWay: true, moving: { dx: 44, dy: 0, speed: 66 } },
-      { x: 6080, y: 268, w: 192, oneWay: true },
-      { x: 6360, y: 204, w: 160, oneWay: true },
-      { x: 6560, y: 320, w: 128, oneWay: true },
-      { x: 6840, y: 288, w: 192, oneWay: true },
-    ],
-    arenaPlatforms: [
-      { x: 7350, y: 304, w: 128, oneWay: true },
-      { x: 7570, y: 252, w: 128, oneWay: true },
-      { x: 7790, y: 304, w: 128, oneWay: true },
-    ],
-    hazards: [
-      { kind: 'laser_gate', x: 820, y: 300, w: 20, h: 96, periodMs: 2500 },
-      { kind: 'laser_gate', x: 1120, y: 300, w: 20, h: 96, periodMs: 2400 },
-      { kind: 'laser_gate', x: 2360, y: 268, w: 20, h: 96, periodMs: 2200 },
-      { kind: 'laser_gate', x: 3960, y: 268, w: 20, h: 96, periodMs: 2100 },
-      { kind: 'laser_gate', x: 5560, y: 300, w: 20, h: 96, periodMs: 2000 },
-      { kind: 'laser_gate', x: 6440, y: 268, w: 20, h: 96, periodMs: 1900 },
-    ],
-    supplyPods: [
-      { x: 600, y: 118, code: 'S' },
-      { x: 2260, y: 112, code: 'L' },
-      { x: 3940, y: 110, code: 'H' },
-      { x: 5360, y: 112, code: 'B' },
-      { x: 6860, y: 116, code: 'R' },
-    ],
-    bombPickup: { x: 3140, y: 268 },
-    miniBoss: {
-      triggerX: 3860,
-      name: 'QUANTUM VALKYRIE',
-      subtitle: 'SINGULARITY CONTAINMENT COMMANDER',
-      kind: 'valkyrie',
-      hp: 48,
-    },
-    ambush: {
-      triggerX: 3860,
-      title: 'AMBUSH DETECTED',
-      subtitle: 'BIO-CONTAINMENT BREACH WAVE',
-      spawns: [
-        { kind: 'acid_mutant', x: 3740, y: 364, patrolWidth: 140 },
-        { kind: 'bio_pod', x: 4160, y: 204 },
-        { kind: 'jetpack', x: 4040, y: 165 },
-        { kind: 'acid_mutant', x: 4340, y: 364, patrolWidth: 140 },
-        { kind: 'elite_mech', x: 4440, y: 364, patrolWidth: 140 },
-      ],
-    },
-    enemies: [
-      { kind: 'bio_pod', x: 460, y: 396 },
-      { kind: 'acid_mutant', x: 640, y: 396, patrolWidth: 140 },
-      { kind: 'drone', x: 840, y: 185 },
-      { kind: 'bio_pod', x: 1200, y: 396 },
-      { kind: 'turret', x: 1460, y: 232 },
-      { kind: 'acid_mutant', x: 2180, y: 364, patrolWidth: 150 },
-      { kind: 'elite_mech', x: 2480, y: 364, patrolWidth: 160 },
-      { kind: 'bio_pod', x: 2580, y: 220 },
-      { kind: 'jetpack', x: 3020, y: 180 },
-      { kind: 'turret', x: 3220, y: 292 },
-      { kind: 'drone', x: 4780, y: 185 },
-      { kind: 'bio_pod', x: 5300, y: 396 },
-      { kind: 'acid_mutant', x: 5520, y: 396, patrolWidth: 150 },
-      { kind: 'elite_mech', x: 6140, y: 364, patrolWidth: 150 },
-      { kind: 'turret', x: 6440, y: 204 },
-      { kind: 'jetpack', x: 6820, y: 175 },
-      { kind: 'acid_mutant', x: 6960, y: 396, patrolWidth: 120 },
-    ],
-  },
-  {
-    id: 8,
-    name: 'DREADNOUGHT BRIDGE',
-    subtitle: 'SECTOR 08 // FLEET COMMAND NEXUS',
-    bossName: 'OMEGA-9 COMMAND TITAN',
-    bossSubtitle: 'FLEET DREADNOUGHT MECH',
-    length: 8440,
-    arenaX: 7680,
+    palette: PAL_QUANTUM,
+    seed: 1919,
+    enemyPool: ['bio_pod', 'acid_mutant', 'elite_mech', 'turret', 'jetpack'],
+    hazardKind: 'laser_gate',
+    pitHazard: 'acid',
+    hasBridges: true,
+    hasHoverbike: false,
+    miniBossName: 'QUANTUM VALKYRIE',
+    miniBossSub: 'SINGULARITY COMMANDER',
+    miniBossKind: 'valkyrie',
+    ambushSub: 'BIO-CONTAINMENT BREACH',
+    weapons: ['L', 'H', 'S', 'R'],
+  }),
+  // 20
+  buildHorizontalStage({
+    id: 20,
+    name: 'BASTION OVERLORD',
+    subtitle: 'SECTOR 20 // HEAVY SIEGE FORTRESS',
+    bossName: 'FORTRESS DREADNOUGHT',
+    bossSubtitle: 'HEAVY CITADEL GUNSHIP',
+    length: 8300,
+    bgKey: 'bg_fortress',
+    bgmTrack: 'fortress',
+    musicRate: 1.02,
+    motif: 'fortress',
+    palette: PAL_FORTRESS,
+    seed: 2020,
+    enemyPool: ['mini_tank', 'elite_mech', 'shield_trooper', 'turret', 'jetpack'],
+    hazardKind: 'laser_gate',
+    pitHazard: 'magma',
+    hasBridges: true,
+    hasHoverbike: false,
+    miniBossName: 'SIEGE JUGGERNAUT',
+    miniBossSub: 'FORTRESS GATE BREAKER',
+    miniBossKind: 'juggernaut',
+    ambushSub: 'OVERLORD ARTILLERY DIVISION',
+    weapons: ['S', 'L', 'R', 'H'],
+  }),
+  // 21 — VERTICAL CLIMB
+  buildVerticalStage({
+    id: 21,
+    name: 'CYBER SPIRE ASCENT',
+    subtitle: 'SECTOR 21 // DATA TOWER VERTICAL CLIMB',
+    bossName: 'SPIRE ARBITRATOR',
+    bossSubtitle: 'CYBERNETIC OVERMIND CORE',
+    worldHeight: 3550,
+    bgKey: 'bg_stage_4',
+    bgmTrack: 'ascent',
+    musicRate: 1.06,
+    motif: 'towers',
+    palette: PAL_TOWERS,
+    seed: 2121,
+    enemyPool: ['drone', 'jetpack', 'turret', 'elite_mech'],
+    hazardKind: 'laser_gate',
+    miniBossName: 'SPIRE INTERCEPTOR',
+    miniBossSub: 'CYBER TOWER PATROL',
+    miniBossKind: 'interceptor',
+    weapons: ['L', 'R', 'H', 'S'],
+  }),
+  // 22
+  buildHorizontalStage({
+    id: 22,
+    name: 'PLASMA CONDUIT',
+    subtitle: 'SECTOR 22 // HIGH-VOLTAGE GAUNTLET',
+    bossName: 'STORM-TITAN MK-VIII',
+    bossSubtitle: 'PLASMA CAPACITOR MECH',
+    length: 8400,
+    bgKey: 'bg_stage_5',
+    bgmTrack: 'stage',
+    musicRate: 1.07,
+    motif: 'storm',
+    palette: PAL_STORM,
+    windForceX: -36,
+    seed: 2222,
+    enemyPool: ['mini_tank', 'jetpack', 'elite_mech', 'turret', 'drone'],
+    hazardKind: 'steam',
+    pitHazard: 'none',
+    hasBridges: true,
+    hasHoverbike: true,
+    miniBossName: 'CONDUIT VALKYRIE',
+    miniBossSub: 'HIGH-VOLTAGE ESCORT',
+    miniBossKind: 'valkyrie',
+    ambushSub: 'PLASMA INTERCEPT WAVE',
+    weapons: ['H', 'S', 'L', 'R'],
+  }),
+  // 23
+  buildHorizontalStage({
+    id: 23,
+    name: 'DARK COMPOUND X',
+    subtitle: 'SECTOR 23 // SYNDICATE COMMAND HOUSE',
+    bossName: 'SHADOW ENFORCER X',
+    bossSubtitle: 'COMMAND HOUSE GUARDIAN',
+    length: 8500,
+    bgKey: 'bg_compound',
+    bgmTrack: 'fortress',
+    musicRate: 1.05,
+    motif: 'compound',
+    palette: PAL_COMPOUND,
+    seed: 2323,
+    enemyPool: ['mini_tank', 'elite_mech', 'shield_trooper', 'turret', 'acid_mutant'],
+    hazardKind: 'laser_gate',
+    pitHazard: 'none',
+    hasBridges: false,
+    hasHoverbike: false,
+    miniBossName: 'COMMAND JUGGERNAUT',
+    miniBossSub: 'INNER SANCTUM ENFORCER',
+    miniBossKind: 'juggernaut',
+    ambushSub: 'SYNDICATE BLACK GUARD',
+    weapons: ['L', 'S', 'H', 'R'],
+  }),
+  // 24 — VERTICAL CLIMB
+  buildVerticalStage({
+    id: 24,
+    name: 'NEXUS LIFT SHAFT',
+    subtitle: 'SECTOR 24 // CITADEL EXPRESS ASCENT',
+    bossName: 'NEXUS GUARDIAN MK-X',
+    bossSubtitle: 'DREADNOUGHT ELEVATOR SENTINEL',
+    worldHeight: 3700,
+    bgKey: 'bg_stage_8',
+    bgmTrack: 'ascent',
+    musicRate: 1.08,
     motif: 'citadel',
-    frictionMultiplier: 1.0,
-    windForceX: 0,
-    palette: {
-      skyTop: 0x09090d,
-      skyBottom: 0x260912,
-      farColor: 0x360d18,
-      midColor: 0x4d1422,
-      accent: 0xef4444,
-      accentHex: '#ef4444',
-      groundTop: 0xdc2626,
-      groundFill: 0x18181f,
-      platformColor: 0xf87171,
-      hazardColor: 0xef4444,
-    },
-    groundSegments: [
-      { x: 0, w: 832, y: 396 },
-      { x: 992, w: 672, y: 396 },
-      { x: 2240, w: 704, y: 364 },
-      { x: 3104, w: 544, y: 396 },
-      { x: 3808, w: 960, y: 364 },
-      { x: 5344, w: 672, y: 396 },
-      { x: 6176, w: 640, y: 332 },
-      { x: 6976, w: 544, y: 396 },
-      { x: 7620, w: 820, y: 396 },
-    ],
-    bridges: [
-      { x: 1664, y: 396, segments: 9, segmentWidth: 64 },
-      { x: 4768, y: 364, segments: 9, segmentWidth: 64 },
-    ],
-    landmines: [
-      { x: 360, y: 396 },
-      { x: 1140, y: 396 },
-      { x: 2540, y: 364 },
-      { x: 3360, y: 396 },
-      { x: 4260, y: 364 },
-      { x: 5660, y: 396 },
-      { x: 6480, y: 332 },
-      { x: 7240, y: 396 },
-    ],
-    platforms: [
-      { x: 280, y: 312, w: 160, oneWay: true },
-      { x: 540, y: 244, w: 160, oneWay: true },
-      { x: 848, y: 320, w: 128, oneWay: true, moving: { dx: 64, dy: 0, speed: 70 } },
-      { x: 1120, y: 288, w: 192, oneWay: true },
-      { x: 1420, y: 212, w: 160, oneWay: true },
-      { x: 2396, y: 272, w: 192, oneWay: true },
-      { x: 2696, y: 208, w: 160, oneWay: true },
-      { x: 2976, y: 320, w: 128, oneWay: true },
-      { x: 3260, y: 288, w: 192, oneWay: true },
-      { x: 3664, y: 320, w: 128, oneWay: true },
-      // Mid-stage command deck ambush
-      { x: 3980, y: 272, w: 192, oneWay: true },
-      { x: 4260, y: 200, w: 224, oneWay: true },
-      { x: 4540, y: 272, w: 160, oneWay: true },
-      // Citadel upper assault
-      { x: 5500, y: 304, w: 192, oneWay: true },
-      { x: 5780, y: 236, w: 160, oneWay: true },
-      { x: 6032, y: 308, w: 128, oneWay: true, moving: { dx: 0, dy: 44, speed: 62 } },
-      { x: 6320, y: 244, w: 192, oneWay: true },
-      { x: 6600, y: 188, w: 160, oneWay: true },
-      { x: 6832, y: 320, w: 128, oneWay: true },
-      { x: 7120, y: 296, w: 192, oneWay: true },
-      { x: 7380, y: 232, w: 160, oneWay: true },
-    ],
-    arenaPlatforms: [
-      { x: 7700, y: 304, w: 128, oneWay: true },
-      { x: 8140, y: 304, w: 128, oneWay: true },
-    ],
-    hazards: [
-      { kind: 'laser_gate', x: 740, y: 300, w: 20, h: 96, periodMs: 2200 },
-      { kind: 'laser_gate', x: 1580, y: 300, w: 20, h: 96, periodMs: 2000 },
-      { kind: 'laser_gate', x: 2836, y: 268, w: 20, h: 96, periodMs: 1900 },
-      { kind: 'laser_gate', x: 4160, y: 268, w: 20, h: 96, periodMs: 1900 },
-      { kind: 'laser_gate', x: 5900, y: 300, w: 20, h: 96, periodMs: 1800 },
-      { kind: 'laser_gate', x: 7300, y: 300, w: 20, h: 96, periodMs: 1800 },
-    ],
-    supplyPods: [
-      { x: 620, y: 116, code: 'S' },
-      { x: 2420, y: 112, code: 'L' },
-      { x: 4040, y: 108, code: 'B' },
-      { x: 5620, y: 112, code: 'H' },
-      { x: 7180, y: 112, code: 'R' },
-    ],
-    bombPickup: { x: 3340, y: 264 },
-    miniBoss: {
-      triggerX: 4020,
-      name: 'CITADEL DREADNOUGHT',
-      subtitle: 'COMMAND DECK HEAVY JUGGERNAUT',
-      kind: 'juggernaut',
-      hp: 52,
-    },
-    ambush: {
-      triggerX: 4020,
-      title: 'AMBUSH DETECTED',
-      subtitle: 'COMMAND DECK ELITE GUARD',
-      spawns: [
-        { kind: 'shield_trooper', x: 3920, y: 364, patrolWidth: 130 },
-        { kind: 'elite_mech', x: 4220, y: 364, patrolWidth: 150 },
-        { kind: 'jetpack', x: 4160, y: 155 },
-        { kind: 'drone', x: 4480, y: 175 },
-        { kind: 'elite_mech', x: 4620, y: 364, patrolWidth: 130 },
-      ],
-    },
-    enemies: [
-      { kind: 'shield_trooper', x: 440, y: 396, patrolWidth: 140 },
-      { kind: 'turret', x: 600, y: 244 },
-      { kind: 'jetpack', x: 820, y: 180 },
-      { kind: 'elite_mech', x: 1200, y: 396, patrolWidth: 150 },
-      { kind: 'turret', x: 1500, y: 212 },
-      { kind: 'shield_trooper', x: 2376, y: 364, patrolWidth: 140 },
-      { kind: 'drone', x: 2556, y: 175 },
-      { kind: 'elite_mech', x: 2776, y: 364, patrolWidth: 140 },
-      { kind: 'jetpack', x: 3220, y: 185 },
-      { kind: 'turret', x: 3340, y: 288 },
-      { kind: 'turret', x: 4360, y: 200 },
-      { kind: 'drone', x: 5040, y: 185 },
-      { kind: 'shield_trooper', x: 5580, y: 396, patrolWidth: 140 },
-      { kind: 'turret', x: 5860, y: 236 },
-      { kind: 'elite_mech', x: 6360, y: 332, patrolWidth: 150 },
-      { kind: 'turret', x: 6680, y: 188 },
-      { kind: 'jetpack', x: 7160, y: 175 },
-      { kind: 'elite_mech', x: 7340, y: 396, patrolWidth: 140 },
-    ],
-  },
+    palette: PAL_CITADEL,
+    seed: 2424,
+    enemyPool: ['jetpack', 'drone', 'turret', 'elite_mech'],
+    hazardKind: 'laser_gate',
+    miniBossName: 'NEXUS INTERCEPTOR',
+    miniBossSub: 'CITADEL LIFT DEFENSE',
+    miniBossKind: 'interceptor',
+    weapons: ['S', 'L', 'H', 'R'],
+  }),
+  // 25
+  buildHorizontalStage({
+    id: 25,
+    name: 'DREADNOUGHT BRIDGE',
+    subtitle: 'SECTOR 25 // FLEET COMMAND NEXUS',
+    bossName: 'OMEGA-9 COMMAND TITAN',
+    bossSubtitle: 'FLEET DREADNOUGHT OVERLORD',
+    length: 8800,
+    bgKey: 'bg_stage_8',
+    bgmTrack: 'fortress',
+    musicRate: 1.06,
+    motif: 'citadel',
+    palette: PAL_CITADEL,
+    seed: 2525,
+    enemyPool: ['mini_tank', 'elite_mech', 'shield_trooper', 'turret', 'jetpack'],
+    hazardKind: 'laser_gate',
+    pitHazard: 'magma',
+    hasBridges: true,
+    hasHoverbike: false,
+    miniBossName: 'CITADEL DREADNOUGHT',
+    miniBossSub: 'COMMAND DECK JUGGERNAUT',
+    miniBossKind: 'juggernaut',
+    ambushSub: 'COMMAND DECK ELITE GUARD',
+    weapons: ['S', 'L', 'H', 'R'],
+  }),
 ];

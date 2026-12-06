@@ -1,7 +1,7 @@
 import Phaser from 'phaser';
 import { STAGES } from '../data/stages';
 import { soundManager } from '../audio/SoundManager';
-import { setTouchControls, saveProgress } from '../platform';
+import { setTouchControls, saveProgress, TOTAL_STAGES } from '../platform';
 import { sharedProgress } from './BootScene';
 import { DIFFICULTY_MODES, DifficultyMode, ThemeId } from '../types';
 import { normalizeThemeId, VISUAL_THEMES } from '../data/themes';
@@ -22,6 +22,7 @@ export class TitleScene extends Phaser.Scene {
   private weatherParticles: Array<{ rect: Phaser.GameObjects.Rectangle; vx: number; vy: number }> = [];
   private uiLayer!: Phaser.GameObjects.Container;
   private stageModal: Phaser.GameObjects.Container | null = null;
+  private stageModalAct = 0; // 0..4 for compact paged view
   private themeModal: ThemeModal | null = null;
   private muteLabel!: Phaser.GameObjects.Text;
   private selectedMode: DifficultyMode = 'normal';
@@ -40,6 +41,26 @@ export class TitleScene extends Phaser.Scene {
     this.weatherParticles = [];
     this.selectedMode = sharedProgress.difficulty ?? 'normal';
     this.activeTheme = normalizeThemeId(sharedProgress.theme);
+    const highest = this.getHighestUnlockedStage();
+    this.stageModalAct = Math.floor((highest - 1) / 5);
+  }
+
+  private getHighestUnlockedStage(): number {
+    return Math.min(
+      TOTAL_STAGES,
+      Math.max(1, sharedProgress.highestUnlockedStage ?? sharedProgress.unlockedStage ?? 1),
+    );
+  }
+
+  public refreshProgressUI(): void {
+    if (!this.sys.isActive()) return;
+    this.buildTitleUI();
+    if (this.stageModal) {
+      this.stageModal.destroy();
+      this.stageModal = null;
+      this.openStageSelect();
+    }
+    this.syncWindowState();
   }
 
   public create(): void {
@@ -110,11 +131,15 @@ export class TitleScene extends Phaser.Scene {
 
     const startKey = this.input.keyboard?.addKey(Phaser.Input.Keyboard.KeyCodes.ENTER);
     startKey?.on('down', () => {
-      if (!this.stageModal && !this.themeModal) this.launchStage(1);
+      if (!this.stageModal && !this.themeModal) {
+        this.launchStage(this.getHighestUnlockedStage());
+      }
     });
     const spaceKey = this.input.keyboard?.addKey(Phaser.Input.Keyboard.KeyCodes.SPACE);
     spaceKey?.on('down', () => {
-      if (!this.stageModal && !this.themeModal) this.launchStage(1);
+      if (!this.stageModal && !this.themeModal) {
+        this.launchStage(this.getHighestUnlockedStage());
+      }
     });
     const muteKey = this.input.keyboard?.addKey(Phaser.Input.Keyboard.KeyCodes.M);
     muteKey?.on('down', () => this.toggleMute());
@@ -208,12 +233,13 @@ export class TitleScene extends Phaser.Scene {
 
   private syncWindowState(): void {
     if (!window.game) return;
+    const highest = this.getHighestUnlockedStage();
     window.game.state = {
       screen: 'title',
       difficulty: this.selectedMode,
       theme: this.activeTheme,
-      stage: 1,
-      stageName: STAGES[0].name,
+      stage: highest,
+      stageName: STAGES[highest - 1].name,
       score: 0,
       highScore: sharedProgress.highScore,
       lives: DIFFICULTY_MODES[this.selectedMode].lives,
@@ -287,7 +313,7 @@ export class TitleScene extends Phaser.Scene {
           this.selectMode(modes[next]);
         }
         if (gpMenu.confirmJustPressed) {
-          this.launchStage(1);
+          this.launchStage(this.getHighestUnlockedStage());
         }
       }
     }
@@ -345,6 +371,7 @@ export class TitleScene extends Phaser.Scene {
     const compact = w < 640 || h < 500;
     const shortMobile = h < 480;
     const theme = VISUAL_THEMES[this.activeTheme];
+    const highestUnlocked = this.getHighestUnlockedStage();
 
     const hiText = this.add
       .text(20, 18, `HIGH SCORE ${String(sharedProgress.highScore).padStart(6, '0')}`, {
@@ -410,7 +437,7 @@ export class TitleScene extends Phaser.Scene {
     this.uiLayer.add([emblemImg, titleTxt]);
 
     const subTxt = this.add
-      .text(w / 2, centerY + (shortMobile ? 20 : compact ? 24 : 32), '8-SECTOR ASSAULT // DEFEAT THE IRON SYNDICATE', {
+      .text(w / 2, centerY + (shortMobile ? 20 : compact ? 24 : 32), '25-SECTOR ASSAULT // DEFEAT THE IRON SYNDICATE', {
         fontFamily: 'Silkscreen, monospace',
         fontSize: shortMobile || compact ? '10px' : '13px',
         color: theme.accentHex,
@@ -451,26 +478,29 @@ export class TitleScene extends Phaser.Scene {
       this.uiLayer.add(btn.container);
     });
 
+    const primaryLabel = highestUnlocked > 1 ? `RESUME (STAGE ${highestUnlocked})` : 'START MISSION';
+    const primaryTarget = highestUnlocked;
+
     if (shortMobile && w >= 520) {
       const btnY = h * 0.63;
       const startBtn = this.makeButton(
-        w / 2 - 220,
+        w / 2 - 210,
         btnY,
-        152,
+        180,
         36,
-        'START',
+        highestUnlocked > 1 ? `RESUME STG ${highestUnlocked}` : 'START',
         0x0284c7,
         '#ffffff',
-        () => this.launchStage(1),
-        '12px',
+        () => this.launchStage(primaryTarget),
+        '11px',
       );
       startBtn.bg.setStrokeStyle(2, theme.accent);
       this.uiLayer.add(startBtn.container);
 
       const rushBtn = this.makeButton(
-        w / 2 - 64,
+        w / 2 - 48,
         btnY,
-        142,
+        126,
         36,
         'BOSS RUSH',
         0x991b1b,
@@ -482,23 +512,23 @@ export class TitleScene extends Phaser.Scene {
       this.uiLayer.add(rushBtn.container);
 
       const selectBtn = this.makeButton(
-        w / 2 + 86,
+        w / 2 + 94,
         btnY,
         136,
         36,
-        'STAGES',
+        'STAGES (1-25)',
         0x1e293b,
         '#a5f3fc',
         () => this.openStageSelect(),
-        '11px',
+        '10px',
       );
       selectBtn.bg.setStrokeStyle(2, 0x38bdf8);
       this.uiLayer.add(selectBtn.container);
 
       const themeBtn = this.makeButton(
-        w / 2 + 220,
+        w / 2 + 224,
         btnY,
-        116,
+        106,
         36,
         'THEMES',
         theme.hudBg,
@@ -513,19 +543,19 @@ export class TitleScene extends Phaser.Scene {
       const startBtn = this.makeButton(
         w / 2,
         btnY,
-        296,
+        320,
         44,
-        'START MISSION',
-        0x0284c7,
+        primaryLabel,
+        highestUnlocked > 1 ? 0x059669 : 0x0284c7,
         '#ffffff',
-        () => this.launchStage(1),
-        '18px',
+        () => this.launchStage(primaryTarget),
+        compact ? '15px' : '17px',
       );
-      startBtn.bg.setStrokeStyle(2, theme.accent);
+      startBtn.bg.setStrokeStyle(2, highestUnlocked > 1 ? 0x4ade80 : theme.accent);
       this.uiLayer.add(startBtn.container);
 
       const subGap = 8;
-      const subBtnW = Math.min(162, Math.floor((panelW - subGap * 2) / 3));
+      const subBtnW = Math.min(168, Math.floor((panelW - subGap * 2) / 3));
       const subRowY = btnY + 50;
 
       const rushBtn = this.makeButton(
@@ -547,11 +577,11 @@ export class TitleScene extends Phaser.Scene {
         subRowY,
         subBtnW,
         38,
-        'STAGES (1-8)',
+        'STAGES (1-25)',
         0x1e293b,
         '#a5f3fc',
         () => this.openStageSelect(),
-        compact ? '11px' : '12px',
+        compact ? '10px' : '12px',
       );
       selectBtn.bg.setStrokeStyle(2, 0x38bdf8);
       this.uiLayer.add(selectBtn.container);
@@ -570,8 +600,12 @@ export class TitleScene extends Phaser.Scene {
       themeBtn.bg.setStrokeStyle(2, theme.accent);
       this.uiLayer.add(themeBtn.container);
 
+      const progressInfo =
+        highestUnlocked > 1
+          ? `UNLOCKED: STAGE 1-${highestUnlocked}/25  •  THEME: ${theme.name}`
+          : `ACTIVE THEME: ${theme.name} // ${theme.gearSummary}`;
       const themeHint = this.add
-        .text(w / 2, subRowY + 42, `ACTIVE THEME: ${theme.name} // ${theme.gearSummary}`, {
+        .text(w / 2, subRowY + 42, progressInfo, {
           fontFamily: 'Silkscreen, monospace',
           fontSize: compact ? '9px' : '10px',
           color: theme.accentHex,
@@ -636,22 +670,25 @@ export class TitleScene extends Phaser.Scene {
 
     const w = this.scale.width;
     const h = this.scale.height;
+    const highestUnlocked = this.getHighestUnlockedStage();
+    const compact = w < 660 || h < 500;
+
     const modal = this.add.container(0, 0).setDepth(40);
     this.stageModal = modal;
 
-    const backdrop = this.add.rectangle(w / 2, h / 2, w, h, 0x020617, 0.86).setInteractive();
+    const backdrop = this.add.rectangle(w / 2, h / 2, w, h, 0x020617, 0.88).setInteractive();
     modal.add(backdrop);
 
-    const boxW = Math.min(w - 28, 760);
-    const boxH = Math.min(h - 24, 504);
+    const boxW = Math.min(w - 24, 780);
+    const boxH = Math.min(h - 20, compact ? 420 : 540);
     const box = this.add.rectangle(w / 2, h / 2, boxW, boxH, 0x0b1324, 0.98).setStrokeStyle(3, 0x22d3ee);
     modal.add(box);
 
     const topY = h / 2 - boxH / 2;
     const header = this.add
-      .text(w / 2, topY + 24, 'SELECT DEPLOYMENT SECTOR', {
+      .text(w / 2, topY + 22, `SELECT SECTOR (${highestUnlocked}/25 UNLOCKED)`, {
         fontFamily: 'Silkscreen, monospace',
-        fontSize: w < 520 ? '14px' : '19px',
+        fontSize: w < 520 ? '13px' : '18px',
         fontStyle: 'bold',
         color: '#67e8f9',
       })
@@ -662,7 +699,7 @@ export class TitleScene extends Phaser.Scene {
     const mGap = 8;
     const mBtnW = Math.min(180, Math.floor((boxW - 36 - mGap * 2) / 3));
     const mStartX = w / 2 - (mBtnW * 3 + mGap * 2) / 2 + mBtnW / 2;
-    const mY = topY + 56;
+    const mY = topY + 50;
 
     modes.forEach((m, idx) => {
       const meta = DIFFICULTY_MODES[m];
@@ -671,7 +708,7 @@ export class TitleScene extends Phaser.Scene {
         mStartX + idx * (mBtnW + mGap),
         mY,
         mBtnW,
-        28,
+        26,
         `${meta.label}: ${meta.lives} LIVES`,
         active ? 0x0f172a : 0x09111e,
         active ? meta.hex : '#94a3b8',
@@ -686,70 +723,210 @@ export class TitleScene extends Phaser.Scene {
       modal.add(btn.container);
     });
 
-    const cols = w < 560 ? 2 : 4;
-    const rows = Math.ceil(STAGES.length / cols);
-    const padX = 16;
-    const gap = 10;
-    const cardW = Math.floor((boxW - padX * 2 - gap * (cols - 1)) / cols);
-    const cardH = Math.floor((boxH - 144 - gap * (rows - 1)) / rows);
-    const startX = w / 2 - boxW / 2 + padX + cardW / 2;
-    const startY = topY + 86 + cardH / 2;
+    const lockHint = this.add
+      .text(w / 2, h / 2 + boxH / 2 - 52, 'CLEAR PREVIOUS SECTORS TO UNLOCK HIGHER STAGES', {
+        fontFamily: 'Silkscreen, monospace',
+        fontSize: w < 520 ? '8px' : '10px',
+        color: '#94a3b8',
+      })
+      .setOrigin(0.5);
+    modal.add(lockHint);
 
-    STAGES.forEach((st, idx) => {
-      const c = idx % cols;
-      const r = Math.floor(idx / cols);
-      const cx = startX + c * (cardW + gap);
-      const cy = startY + r * (cardH + gap);
-      const cleared = sharedProgress.clearedStages.includes(st.id);
+    if (!compact) {
+      // Desktop: full 5x5 grid showing all 25 stages clearly with locks
+      const cols = 5;
+      const rows = 5;
+      const padX = 16;
+      const gap = 8;
+      const cardW = Math.floor((boxW - padX * 2 - gap * (cols - 1)) / cols);
+      const cardH = Math.floor((boxH - 148 - gap * (rows - 1)) / rows);
+      const startX = w / 2 - boxW / 2 + padX + cardW / 2;
+      const startY = topY + 78 + cardH / 2;
 
-      const card = this.add
-        .rectangle(cx, cy, cardW, cardH, st.palette.skyBottom)
-        .setStrokeStyle(2, st.palette.accent)
-        .setInteractive({ useHandCursor: true });
+      STAGES.forEach((st, idx) => {
+        const c = idx % cols;
+        const r = Math.floor(idx / cols);
+        const cx = startX + c * (cardW + gap);
+        const cy = startY + r * (cardH + gap);
+        const unlocked = st.id <= highestUnlocked;
+        const cleared = sharedProgress.clearedStages.includes(st.id);
 
-      const stripe = this.add.rectangle(cx, cy - cardH / 2 + 7, cardW - 4, 10, st.palette.accent);
-      const numLbl = this.add
-        .text(cx - cardW / 2 + 8, cy - cardH / 2 + 16, `STAGE ${st.id}${cleared ? ' ★' : ''}`, {
-          fontFamily: 'Silkscreen, monospace',
-          fontSize: '10px',
-          fontStyle: 'bold',
-          color: cleared ? '#facc15' : st.palette.accentHex,
-        })
-        .setOrigin(0, 0);
+        const fillCol = unlocked ? st.palette.skyBottom : 0x0f172a;
+        const strokeCol = unlocked ? st.palette.accent : 0x334155;
+        const card = this.add
+          .rectangle(cx, cy, cardW, cardH, fillCol, unlocked ? 1 : 0.72)
+          .setStrokeStyle(2, strokeCol)
+          .setInteractive({ useHandCursor: unlocked });
 
-      const nameLbl = this.add
-        .text(cx, cy + 2, st.name, {
-          fontFamily: 'Silkscreen, monospace',
-          fontSize: cardW < 150 ? '10px' : '12px',
-          fontStyle: 'bold',
-          color: '#f8fafc',
-          align: 'center',
-          wordWrap: { width: cardW - 14 },
-        })
-        .setOrigin(0.5);
+        const stripe = this.add.rectangle(
+          cx,
+          cy - cardH / 2 + 5,
+          cardW - 4,
+          6,
+          unlocked ? st.palette.accent : 0x334155,
+        );
 
-      const bossLbl = this.add
-        .text(cx, cy + cardH / 2 - 14, st.bossName, {
-          fontFamily: 'Silkscreen, monospace',
-          fontSize: '9px',
-          color: '#cbd5e1',
-          align: 'center',
-          wordWrap: { width: cardW - 12 },
-        })
-        .setOrigin(0.5);
+        const dirTag = st.direction === 'vertical' ? '↑' : '';
+        const statusIcon = !unlocked ? '🔒' : cleared ? '★' : dirTag;
+        const numLbl = this.add
+          .text(cx - cardW / 2 + 6, cy - cardH / 2 + 12, `STG ${String(st.id).padStart(2, '0')}`, {
+            fontFamily: 'Silkscreen, monospace',
+            fontSize: '9px',
+            fontStyle: 'bold',
+            color: !unlocked ? '#64748b' : cleared ? '#facc15' : st.palette.accentHex,
+          })
+          .setOrigin(0, 0);
 
-      card.on('pointerover', () => card.setStrokeStyle(3, 0xffffff));
-      card.on('pointerout', () => card.setStrokeStyle(2, st.palette.accent));
-      card.on('pointerdown', () => this.launchStage(st.id));
+        const badgeLbl = this.add
+          .text(cx + cardW / 2 - 6, cy - cardH / 2 + 12, statusIcon, {
+            fontFamily: 'Silkscreen, monospace',
+            fontSize: '9px',
+            fontStyle: 'bold',
+            color: !unlocked ? '#f87171' : cleared ? '#facc15' : '#67e8f9',
+          })
+          .setOrigin(1, 0);
 
-      modal.add([card, stripe, numLbl, nameLbl, bossLbl]);
-    });
+        const nameLbl = this.add
+          .text(cx, cy + 5, st.name, {
+            fontFamily: 'Silkscreen, monospace',
+            fontSize: cardW < 130 ? '8px' : '9px',
+            fontStyle: 'bold',
+            color: unlocked ? '#f8fafc' : '#64748b',
+            align: 'center',
+            wordWrap: { width: cardW - 10 },
+          })
+          .setOrigin(0.5);
+
+        const footLbl = this.add
+          .text(cx, cy + cardH / 2 - 10, !unlocked ? 'LOCKED' : st.direction === 'vertical' ? 'CLIMB' : 'ASSAULT', {
+            fontFamily: 'Silkscreen, monospace',
+            fontSize: '8px',
+            color: !unlocked ? '#ef4444' : '#94a3b8',
+          })
+          .setOrigin(0.5);
+
+        if (unlocked) {
+          card.on('pointerover', () => card.setStrokeStyle(3, 0xffffff));
+          card.on('pointerout', () => card.setStrokeStyle(2, st.palette.accent));
+          card.on('pointerdown', () => this.launchStage(st.id));
+        } else {
+          card.on('pointerdown', () => {
+            soundManager.uiClick();
+            lockHint.setText(`STAGE ${st.id} IS LOCKED — COMPLETE STAGE ${st.id - 1} FIRST`).setColor('#f87171');
+          });
+        }
+
+        modal.add([card, stripe, numLbl, badgeLbl, nameLbl, footLbl]);
+      });
+    } else {
+      // Compact/Mobile: 5 Act tabs (5 stages per Act) so cards never clip or overlap
+      const actCount = 5;
+      const tabGap = 6;
+      const tabW = Math.floor((boxW - 32 - tabGap * (actCount - 1)) / actCount);
+      const tabStartX = w / 2 - boxW / 2 + 16 + tabW / 2;
+      const tabY = topY + 84;
+
+      for (let a = 0; a < actCount; a++) {
+        const sStart = a * 5 + 1;
+        const sEnd = sStart + 4;
+        const active = this.stageModalAct === a;
+        const tabBtn = this.makeButton(
+          tabStartX + a * (tabW + tabGap),
+          tabY,
+          tabW,
+          26,
+          `${sStart}-${sEnd}`,
+          active ? 0x0284c7 : 0x1e293b,
+          active ? '#ffffff' : '#94a3b8',
+          () => {
+            soundManager.uiClick();
+            this.stageModalAct = a;
+            modal.destroy();
+            this.stageModal = null;
+            this.openStageSelect();
+          },
+          '10px',
+        );
+        if (active) tabBtn.bg.setStrokeStyle(2, 0x67e8f9);
+        modal.add(tabBtn.container);
+      }
+
+      const slice = STAGES.slice(this.stageModalAct * 5, this.stageModalAct * 5 + 5);
+      const cols = w < 480 ? 2 : 3;
+      const rows = Math.ceil(slice.length / cols);
+      const padX = 16;
+      const gap = 8;
+      const cardW = Math.floor((boxW - padX * 2 - gap * (cols - 1)) / cols);
+      const cardH = Math.floor((boxH - 180 - gap * (rows - 1)) / rows);
+      const startX = w / 2 - boxW / 2 + padX + cardW / 2;
+      const startY = topY + 112 + cardH / 2;
+
+      slice.forEach((st, idx) => {
+        const c = idx % cols;
+        const r = Math.floor(idx / cols);
+        const cx = startX + c * (cardW + gap);
+        const cy = startY + r * (cardH + gap);
+        const unlocked = st.id <= highestUnlocked;
+        const cleared = sharedProgress.clearedStages.includes(st.id);
+
+        const card = this.add
+          .rectangle(cx, cy, cardW, cardH, unlocked ? st.palette.skyBottom : 0x0f172a, unlocked ? 1 : 0.72)
+          .setStrokeStyle(2, unlocked ? st.palette.accent : 0x334155)
+          .setInteractive({ useHandCursor: unlocked });
+
+        const stripe = this.add.rectangle(
+          cx,
+          cy - cardH / 2 + 5,
+          cardW - 4,
+          7,
+          unlocked ? st.palette.accent : 0x334155,
+        );
+        const numLbl = this.add
+          .text(cx - cardW / 2 + 8, cy - cardH / 2 + 14, `STAGE ${st.id}${cleared ? ' ★' : ''}`, {
+            fontFamily: 'Silkscreen, monospace',
+            fontSize: '9px',
+            fontStyle: 'bold',
+            color: !unlocked ? '#64748b' : cleared ? '#facc15' : st.palette.accentHex,
+          })
+          .setOrigin(0, 0);
+
+        const nameLbl = this.add
+          .text(cx, cy + 2, st.name, {
+            fontFamily: 'Silkscreen, monospace',
+            fontSize: '10px',
+            fontStyle: 'bold',
+            color: unlocked ? '#f8fafc' : '#64748b',
+            align: 'center',
+            wordWrap: { width: cardW - 12 },
+          })
+          .setOrigin(0.5);
+
+        const footLbl = this.add
+          .text(cx, cy + cardH / 2 - 12, !unlocked ? '🔒 LOCKED' : st.direction === 'vertical' ? '↑ CLIMB' : 'ASSAULT', {
+            fontFamily: 'Silkscreen, monospace',
+            fontSize: '8px',
+            color: !unlocked ? '#f87171' : '#cbd5e1',
+          })
+          .setOrigin(0.5);
+
+        if (unlocked) {
+          card.on('pointerdown', () => this.launchStage(st.id));
+        } else {
+          card.on('pointerdown', () => {
+            soundManager.uiClick();
+            lockHint.setText(`STAGE ${st.id} LOCKED — COMPLETE STAGE ${st.id - 1} FIRST`).setColor('#f87171');
+          });
+        }
+
+        modal.add([card, stripe, numLbl, nameLbl, footLbl]);
+      });
+    }
 
     const closeBtn = this.makeButton(
       w / 2,
-      h / 2 + boxH / 2 - 26,
+      h / 2 + boxH / 2 - 24,
       140,
-      32,
+      30,
       'BACK',
       0x334155,
       '#ffffff',
@@ -758,7 +935,7 @@ export class TitleScene extends Phaser.Scene {
         modal.destroy();
         this.stageModal = null;
       },
-      '14px',
+      '13px',
     );
     modal.add(closeBtn.container);
   }
@@ -779,12 +956,14 @@ export class TitleScene extends Phaser.Scene {
 
   public launchStage(stageNum: number): void {
     if (this.starting) return;
+    const highest = this.getHighestUnlockedStage();
+    const clamped = Math.min(highest, Math.max(1, stageNum));
     this.starting = true;
     soundManager.unlock();
     soundManager.uiClick();
     const mode = this.selectedMode;
     this.scene.start('GameScene', {
-      stageId: stageNum,
+      stageId: clamped,
       difficulty: mode,
       score: 0,
       lives: DIFFICULTY_MODES[mode].lives,

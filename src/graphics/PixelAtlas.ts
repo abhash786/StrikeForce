@@ -178,6 +178,67 @@ export function ensureThemeStageTextures(scene: Phaser.Scene, themeId: ThemeId):
         ctx.fillRect(6, 15, 20, 3);
         ctx.fillStyle = hex(p.platformColor);
         ctx.fillRect(13, 12, 6, 9);
+      } else if (stage.motif === 'jungle') {
+        ctx.fillStyle = '#22c55e';
+        ctx.fillRect(0, 0, 32, 4);
+        ctx.fillStyle = '#15803d';
+        ctx.fillRect(0, 4, 32, 3);
+        ctx.fillStyle = '#3f2e21';
+        ctx.fillRect(0, 7, 32, 25);
+        ctx.fillStyle = '#4ade80';
+        ctx.fillRect(3, 1, 6, 2);
+        ctx.fillRect(18, 1, 8, 2);
+        ctx.fillStyle = '#5c4033';
+        ctx.fillRect(4, 12, 10, 8);
+        ctx.fillRect(18, 16, 10, 8);
+      } else if (stage.motif === 'waterfall') {
+        ctx.fillStyle = '#38bdf8';
+        ctx.fillRect(0, 0, 32, 4);
+        ctx.fillStyle = '#bae6fd';
+        ctx.fillRect(4, 1, 9, 2);
+        ctx.fillRect(20, 1, 7, 2);
+        ctx.fillStyle = '#1e3a5f';
+        ctx.fillRect(0, 4, 32, 28);
+        ctx.fillStyle = '#334155';
+        ctx.fillRect(2, 8, 13, 11);
+        ctx.fillRect(17, 10, 13, 11);
+        ctx.fillStyle = '#22d3ee';
+        ctx.fillRect(8, 24, 16, 2);
+      } else if (stage.motif === 'highlands') {
+        ctx.fillStyle = '#d97706';
+        ctx.fillRect(0, 0, 32, 4);
+        ctx.fillStyle = '#92400e';
+        ctx.fillRect(0, 4, 32, 3);
+        ctx.fillStyle = '#292524';
+        ctx.fillRect(0, 7, 32, 25);
+        ctx.fillStyle = '#57534e';
+        ctx.fillRect(2, 10, 12, 9);
+        ctx.fillRect(17, 12, 12, 9);
+        ctx.fillStyle = '#78716c';
+        ctx.fillRect(8, 22, 16, 6);
+      } else if (stage.motif === 'fortress') {
+        ctx.fillStyle = hex(p.groundTop);
+        ctx.fillRect(0, 0, 32, 4);
+        ctx.fillStyle = '#1f2937';
+        ctx.fillRect(0, 4, 32, 28);
+        ctx.fillStyle = '#374151';
+        ctx.fillRect(2, 7, 28, 11);
+        ctx.fillStyle = '#f59e0b';
+        ctx.fillRect(4, 21, 5, 3);
+        ctx.fillRect(14, 21, 5, 3);
+        ctx.fillRect(24, 21, 5, 3);
+      } else if (stage.motif === 'compound') {
+        ctx.fillStyle = hex(p.groundTop);
+        ctx.fillRect(0, 0, 32, 4);
+        ctx.fillStyle = '#18181b';
+        ctx.fillRect(0, 4, 32, 28);
+        ctx.fillStyle = '#27272a';
+        ctx.fillRect(3, 8, 26, 18);
+        ctx.fillStyle = '#ef4444';
+        ctx.fillRect(6, 14, 20, 3);
+        ctx.fillStyle = '#eab308';
+        ctx.fillRect(4, 23, 8, 2);
+        ctx.fillRect(20, 23, 8, 2);
       } else {
         ctx.fillStyle = hex(p.groundTop);
         ctx.fillRect(0, 0, 32, 4);
@@ -283,6 +344,44 @@ export function ensureThemeStageTextures(scene: Phaser.Scene, themeId: ThemeId):
         ctx.fillRect(0, 4, 32, 12);
         ctx.fillStyle = hex(p.accent);
         ctx.fillRect(4, 8, 24, 3);
+      } else if (stage.motif === 'jungle') {
+        ctx.fillStyle = '#4ade80';
+        ctx.fillRect(0, 0, 32, 3);
+        ctx.fillStyle = '#4d3b27';
+        ctx.fillRect(0, 3, 32, 13);
+        ctx.fillStyle = '#22c55e';
+        ctx.fillRect(4, 7, 10, 3);
+        ctx.fillRect(18, 7, 10, 3);
+      } else if (stage.motif === 'waterfall') {
+        ctx.fillStyle = '#67e8f9';
+        ctx.fillRect(0, 0, 32, 3);
+        ctx.fillStyle = '#1e3a5f';
+        ctx.fillRect(0, 3, 32, 13);
+        ctx.fillStyle = '#22d3ee';
+        ctx.fillRect(4, 8, 24, 3);
+      } else if (stage.motif === 'highlands') {
+        ctx.fillStyle = '#fbbf24';
+        ctx.fillRect(0, 0, 32, 3);
+        ctx.fillStyle = '#44403c';
+        ctx.fillRect(0, 3, 32, 13);
+        ctx.fillStyle = '#78716c';
+        ctx.fillRect(4, 7, 10, 5);
+        ctx.fillRect(18, 7, 10, 5);
+      } else if (stage.motif === 'fortress') {
+        ctx.fillStyle = hex(p.platformColor);
+        ctx.fillRect(0, 0, 32, 4);
+        ctx.fillStyle = '#374151';
+        ctx.fillRect(0, 4, 32, 12);
+        ctx.fillStyle = '#f59e0b';
+        ctx.fillRect(4, 8, 8, 3);
+        ctx.fillRect(20, 8, 8, 3);
+      } else if (stage.motif === 'compound') {
+        ctx.fillStyle = hex(p.platformColor);
+        ctx.fillRect(0, 0, 32, 3);
+        ctx.fillStyle = '#27272a';
+        ctx.fillRect(0, 3, 32, 13);
+        ctx.fillStyle = '#ef4444';
+        ctx.fillRect(6, 8, 20, 3);
       } else {
         ctx.fillStyle = hex(p.platformColor);
         ctx.fillRect(0, 0, 32, 4);
@@ -581,6 +680,33 @@ export function buildAllProceduralTextures(scene: Phaser.Scene): void {
     ctx.fill();
     ctx.fillStyle = '#fef08a';
     ctx.fillRect(14, 5, 4, 5);
+  });
+
+  // Boss-thrown arcing demolition bomb (32x32 POT)
+  makeCanvas(scene, 'proj_boss_bomb', 32, 32, (ctx) => {
+    const glow = ctx.createRadialGradient(16, 16, 2, 16, 16, 15);
+    glow.addColorStop(0, 'rgba(254, 240, 138, 0.95)');
+    glow.addColorStop(0.5, 'rgba(239, 68, 68, 0.65)');
+    glow.addColorStop(1, 'rgba(239, 68, 68, 0)');
+    ctx.fillStyle = glow;
+    ctx.fillRect(0, 0, 32, 32);
+
+    ctx.fillStyle = '#0f172a';
+    ctx.beginPath();
+    ctx.arc(16, 16, 9, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#ef4444';
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+
+    ctx.fillStyle = '#f97316';
+    ctx.beginPath();
+    ctx.arc(16, 16, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#fef08a';
+    ctx.beginPath();
+    ctx.arc(16, 16, 2.2, 0, Math.PI * 2);
+    ctx.fill();
   });
 
   // High-Speed StrikeForce Hoverbike Chassis (64x32 POT)

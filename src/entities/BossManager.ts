@@ -1,4 +1,5 @@
 import Phaser from 'phaser';
+import { EnemyKind, EnemySpawnDef, StageMotif } from '../types';
 import { ProjectileManager, Targetable } from './ProjectileManager';
 import { soundManager } from '../audio/SoundManager';
 
@@ -19,11 +20,20 @@ type DragonState =
   | 'telegraph_swoop'
   | 'swoop';
 
+export interface BossCallbacks {
+  onDefeated: () => void;
+  onSpawnMinion?: (def: EnemySpawnDef) => void;
+  onCountMinions?: () => number;
+  onClearMinions?: () => void;
+}
+
 export class BossManager {
   public readonly hitGroup: Phaser.Physics.Arcade.Group;
   public active = false;
   public defeated = false;
   public stageId = 1;
+  public archetype = 1;
+  public motif: StageMotif = 'elevator';
   public bossName = '';
   public hp = 0;
   public maxHp = 1;
@@ -38,11 +48,14 @@ export class BossManager {
   private subParts: Phaser.Physics.Arcade.Sprite[] = [];
   private telegraphRect: Phaser.GameObjects.Rectangle | null = null;
   private attackTimer = 0;
+  private bombSalvoTimer = 3.2;
+  private summonTimer = 4.6;
+  private summonStep = 0;
   private attackStep = 0;
   private elapsed = 0;
-  private onDefeatedCallback: (() => void) | null = null;
+  private callbacks: BossCallbacks | null = null;
 
-  // Stage 2 Dragon combat state
+  // Dragon-rig combat state
   private dragonMouthGlow: Phaser.GameObjects.Rectangle | null = null;
   private dragonSwoopWarning: Phaser.GameObjects.Rectangle | null = null;
   private dragonState: DragonState = 'hover';
@@ -56,7 +69,7 @@ export class BossManager {
   private dragonFireballs: Phaser.Physics.Arcade.Sprite[] = [];
   private dragonFloorFires: DragonFloorFire[] = [];
 
-  // Stage 1 Siege Walker state
+  // Siege Walker rig state
   private walkerState: 'patrol' | 'telegraph_rail' | 'leap' = 'patrol';
   private walkerStateTimer = 0;
   private walkerDir = -1;
@@ -70,52 +83,71 @@ export class BossManager {
     this.hitGroup = scene.physics.add.group({ allowGravity: false, immovable: true });
   }
 
+  private resolveArchetype(stageId: number, motif: StageMotif): number {
+    if (stageId === 25) return 8;
+    if (motif === 'foundry') return 2;
+    if (motif === 'cryo') return 3;
+    if (motif === 'towers') return 4;
+    if (motif === 'storm') return 5;
+    if (motif === 'skytrain' || motif === 'waterfall') return stageId % 2 === 1 ? 6 : 2;
+    if (motif === 'quantum') return 7;
+    if (motif === 'citadel' || motif === 'fortress') return stageId >= 20 ? 8 : 1;
+    if (motif === 'jungle') return stageId % 2 === 0 ? 7 : 6;
+    if (motif === 'highlands') return 4;
+    if (motif === 'compound') return 1;
+    return ((stageId - 1) % 8) + 1;
+  }
+
   public spawnBoss(
     stageId: number,
     bossName: string,
     arenaLeft: number,
     arenaRight: number,
-    onDefeated: () => void,
+    motif: StageMotif,
+    callbacks: BossCallbacks,
   ): void {
     this.clearAll();
     this.stageId = stageId;
+    this.motif = motif;
+    this.archetype = this.resolveArchetype(stageId, motif);
     this.bossName = bossName;
     this.active = true;
     this.defeated = false;
     this.phase = 1;
     this.elapsed = 0;
-    this.attackTimer = stageId === 1 ? 0.85 : stageId === 2 ? 0.75 : 1.1;
+    this.attackTimer = 0.65;
+    this.bombSalvoTimer = 2.6;
+    this.summonTimer = 3.8;
+    this.summonStep = 0;
     this.attackStep = 0;
     this.arenaLeft = arenaLeft;
     this.arenaRight = arenaRight;
-    this.onDefeatedCallback = onDefeated;
+    this.callbacks = callbacks;
 
-    const baseHp = 52 + stageId * 18;
-    const hpScale = stageId === 1 ? 98 : stageId === 2 ? 118 : baseHp;
+    // 2x Harder HP scaling across all 25 stages (Stage 1 = 196 vs old 98, Stage 2 = 236 vs old 118, up to ~760)
+    const hpScale = stageId === 1 ? 196 : stageId === 2 ? 236 : 160 + stageId * 24;
     this.maxHp = hpScale;
     this.hp = hpScale;
 
     this.telegraphRect = this.scene.add
-      .rectangle(arenaLeft + 340, 340, 680, 12, 0xef4444, 0)
+      .rectangle((arenaLeft + arenaRight) * 0.5, 340, arenaRight - arenaLeft - 40, 12, 0xef4444, 0)
       .setDepth(21)
       .setVisible(false);
 
-    if (stageId === 1) {
-      // STRIDER-01 SIEGE WALKER — Mobile Quadruped Assault Mech
+    if (this.archetype === 1) {
       this.walkerState = 'patrol';
       this.walkerStateTimer = 0;
       this.walkerDir = -1;
       this.walkerCycleIdx = 0;
-      this.mainBody = this.addPart(arenaRight - 140, 314, 'boss_1_body', hpScale, true, 0.35, 360, 380);
-    } else if (stageId === 2) {
-      // PYRODRAKE MK-IX — Animated Thermal Forge Drone
+      this.mainBody = this.addPart(arenaRight - 140, 314, 'boss_1_body', hpScale, true, 0.36, 360, 380);
+    } else if (this.archetype === 2) {
       const spawnX = arenaRight - 145;
-      const spawnY = 216;
+      const spawnY = 212;
       this.dragonState = 'hover';
       this.dragonStateTimer = 0;
       this.dragonCycleIdx = 0;
       this.dragonFacingLeft = true;
-      this.attackTimer = 0.75;
+      this.attackTimer = 0.6;
 
       this.mainBody = this.addPart(spawnX, spawnY, 'boss_2_dragon', hpScale, true, 0.42, 260, 180);
       this.mainBody.play('dragon_flap');
@@ -126,28 +158,24 @@ export class BossManager {
         .setStrokeStyle(2, 0xfef08a, 0.65)
         .setDepth(11)
         .setVisible(false);
-    } else if (stageId === 3) {
-      // GLACIALIS MK-III — Cryo-Carrier Gunship
-      this.mainBody = this.addPart(arenaLeft + 360, 128, 'boss_3_body', hpScale, true, 0.42, 300, 130);
-    } else if (stageId === 4) {
-      // APEX-4 RAIL SENTINEL
+    } else if (this.archetype === 3) {
+      this.mainBody = this.addPart(arenaLeft + 360, 126, 'boss_3_body', hpScale, true, 0.42, 300, 130);
+    } else if (this.archetype === 4) {
       this.mainBody = this.addPart(arenaRight - 135, 308, 'boss_4_body', hpScale, true, 0.42, 160, 270);
-    } else if (stageId === 5) {
-      // VOLTAIC CORE SENTINEL + 3 orbiting electromagnetic capacitor shields
-      this.mainBody = this.addPart(arenaLeft + 360, 206, 'boss_5_body', hpScale, true, 0.32, 270, 270);
-      for (let i = 0; i < 3; i++) {
-        const shield = this.addPart(arenaLeft + 360, 206, 'boss_5_shield', 18, true, 0.23, 145, 200);
+    } else if (this.archetype === 5) {
+      this.mainBody = this.addPart(arenaLeft + 360, 204, 'boss_5_body', hpScale, true, 0.32, 270, 270);
+      const shieldCount = stageId >= 15 ? 4 : 3;
+      for (let i = 0; i < shieldCount; i++) {
+        const shield = this.addPart(arenaLeft + 360, 204, 'boss_5_shield', 28, true, 0.23, 145, 200);
         shield.setData('orbitIdx', i);
+        shield.setData('orbitTotal', shieldCount);
         shield.setData('isShield', true);
       }
-    } else if (stageId === 6) {
-      // AEGIS-9 INTERCEPTOR
-      this.mainBody = this.addPart(arenaRight - 150, 144, 'boss_6_body', hpScale, true, 0.46, 310, 130);
-    } else if (stageId === 7) {
-      // CHRONO-7 QUANTUM ARBITER — Hovering Phase-Shift Sentinel Drone
-      this.mainBody = this.addPart(arenaRight - 145, 224, 'boss_7_body', hpScale, true, 0.38, 330, 220);
+    } else if (this.archetype === 6) {
+      this.mainBody = this.addPart(arenaRight - 150, 142, 'boss_6_body', hpScale, true, 0.46, 310, 130);
+    } else if (this.archetype === 7) {
+      this.mainBody = this.addPart(arenaRight - 145, 222, 'boss_7_body', hpScale, true, 0.38, 330, 220);
     } else {
-      // Stage 8: OMEGA-9 COMMAND TITAN (Phase 1 -> Phase 2 Singularity Core)
       this.mainBody = this.addPart(arenaRight - 130, 314, 'boss_8_titan', hpScale, true, 0.42, 180, 330);
     }
   }
@@ -181,7 +209,7 @@ export class BossManager {
   }
 
   public update(dt: number, playerX: number, playerY: number): void {
-    if (this.stageId === 2 && !this.defeated) {
+    if (this.archetype === 2 && !this.defeated) {
       this.updateDragonFloorFires(dt);
     }
 
@@ -190,6 +218,8 @@ export class BossManager {
 
     this.elapsed += dt;
     this.attackTimer -= dt;
+    this.bombSalvoTimer -= dt;
+    this.summonTimer -= dt;
     const now = this.scene.time.now;
 
     this.hitGroup.getChildren().forEach((obj) => {
@@ -202,8 +232,23 @@ export class BossManager {
     });
 
     const centerX = (this.arenaLeft + this.arenaRight) * 0.5;
+    const enraged = this.hp <= this.maxHp * 0.55;
 
-    switch (this.stageId) {
+    // Global 2x-harder Boss Special 1: Arcing Demolition Bombs
+    if (this.bombSalvoTimer <= 0) {
+      const tierCooldown = Math.max(2.6, 4.4 - this.stageId * 0.06);
+      this.bombSalvoTimer = enraged ? tierCooldown * 0.78 : tierCooldown;
+      this.throwBossBombs(playerX, enraged);
+    }
+
+    // Global 2x-harder Boss Special 2 & 3: Summon Soldiers/Drones & Deploy Mini-Tanks/Turrets
+    if (this.summonTimer <= 0) {
+      const summonCd = Math.max(3.8, 6.2 - this.stageId * 0.08);
+      this.summonTimer = enraged ? summonCd * 0.8 : summonCd;
+      this.deployReinforcements(playerX, enraged);
+    }
+
+    switch (this.archetype) {
       case 1:
         this.updateBoss1(dt, centerX, playerX, playerY);
         break;
@@ -211,16 +256,16 @@ export class BossManager {
         this.updateBoss2(dt, centerX, playerX, playerY);
         break;
       case 3:
-        this.updateBoss3(dt, centerX);
+        this.updateBoss3(dt, centerX, playerX, playerY);
         break;
       case 4:
         this.updateBoss4(dt, centerX, playerX, playerY);
         break;
       case 5:
-        this.updateBoss5(dt, centerX);
+        this.updateBoss5(dt, centerX, playerX, playerY);
         break;
       case 6:
-        this.updateBoss6(dt, centerX);
+        this.updateBoss6(dt, centerX, playerX, playerY);
         break;
       case 7:
         this.updateBoss7(dt, centerX, playerX, playerY);
@@ -231,20 +276,91 @@ export class BossManager {
     }
   }
 
+  private throwBossBombs(playerX: number, enraged: boolean): void {
+    const boss = this.mainBody;
+    if (!boss) return;
+    const count = enraged ? (this.stageId >= 12 ? 4 : 3) : 2;
+    const dir = playerX < boss.x ? -1 : 1;
+    for (let i = 0; i < count; i++) {
+      const spreadVx = dir * (95 + i * 78) + (Math.random() - 0.5) * 40;
+      const vy = -285 - (i % 2) * 55;
+      this.projectiles.spawnEnemyBullet(boss.x + dir * 20, boss.y - 26, spreadVx, vy, 'proj_boss_bomb', 470);
+    }
+    soundManager.bossBomb();
+  }
+
+  private deployReinforcements(playerX: number, enraged: boolean): void {
+    if (!this.callbacks?.onSpawnMinion) return;
+    const activeCount = this.callbacks.onCountMinions ? this.callbacks.onCountMinions() : 0;
+    const maxCap = this.stageId >= 14 ? 4 : 3;
+    if (activeCount >= maxCap) return;
+
+    const leftEdge = this.arenaLeft + 44;
+    const rightEdge = this.arenaRight - 44;
+    const spawnSideX = playerX > (leftEdge + rightEdge) * 0.5 ? leftEdge : rightEdge;
+    const altSideX = spawnSideX === leftEdge ? rightEdge : leftEdge;
+
+    this.summonStep++;
+    soundManager.bossSummon();
+
+    if (this.summonStep % 2 === 0) {
+      // Deploy armored Mini-Tank or Heavy Turret
+      const deployTank = this.summonStep % 4 === 0 || this.stageId >= 5;
+      if (deployTank) {
+        this.callbacks.onSpawnMinion({
+          kind: 'mini_tank',
+          x: spawnSideX,
+          y: 396,
+          patrolWidth: 320,
+        });
+      } else {
+        this.callbacks.onSpawnMinion({
+          kind: 'turret',
+          x: spawnSideX,
+          y: 396,
+        });
+      }
+    } else {
+      // Summon soldiers / drones
+      const groundKind: EnemyKind =
+        this.motif === 'jungle' || this.motif === 'quantum'
+          ? 'acid_mutant'
+          : this.stageId >= 6
+            ? 'shield_trooper'
+            : 'trooper';
+      this.callbacks.onSpawnMinion({
+        kind: groundKind,
+        x: spawnSideX,
+        y: 396,
+        patrolWidth: 260,
+      });
+
+      if (enraged && activeCount + 1 < maxCap) {
+        const airKind: EnemyKind = this.stageId >= 5 ? 'jetpack' : 'drone';
+        this.callbacks.onSpawnMinion({
+          kind: airKind,
+          x: altSideX,
+          y: 165,
+          patrolWidth: 240,
+        });
+      }
+    }
+  }
+
   private updateBoss1(dt: number, centerX: number, playerX: number, playerY: number): void {
     const boss = this.mainBody!;
-    if (this.hp <= this.maxHp * 0.5 && this.phase === 1) {
+    if (this.hp <= this.maxHp * 0.55 && this.phase === 1) {
       this.phase = 2;
       soundManager.bossWarning();
-      this.spawnBossBurst(boss.x, boss.y, 14);
+      this.spawnBossBurst(boss.x, boss.y, 16);
     }
 
     const enraged = this.phase === 2;
-    const minX = this.arenaLeft + 135;
-    const maxX = this.arenaRight - 115;
+    const minX = this.arenaLeft + 125;
+    const maxX = this.arenaRight - 110;
 
     if (this.walkerState === 'patrol') {
-      const speed = enraged ? 156 : 108;
+      const speed = enraged ? 185 : 132;
       boss.x += this.walkerDir * speed * dt;
       if (boss.x <= minX) {
         boss.x = minX;
@@ -253,7 +369,7 @@ export class BossManager {
         boss.x = maxX;
         this.walkerDir = -1;
       }
-      boss.y = 314 - Math.abs(Math.sin(this.elapsed * (enraged ? 10 : 7))) * 5;
+      boss.y = 314 - Math.abs(Math.sin(this.elapsed * (enraged ? 11 : 8))) * 6;
       boss.setFlipX(playerX > boss.x);
       boss.setRotation(0);
 
@@ -261,65 +377,62 @@ export class BossManager {
         const mode = this.walkerCycleIdx % 3;
         this.walkerCycleIdx++;
         if (mode === 0) {
-          // Telegraphed Rail-Burst
           this.walkerState = 'telegraph_rail';
-          this.walkerStateTimer = enraged ? 0.36 : 0.48;
+          this.walkerStateTimer = enraged ? 0.3 : 0.4;
           if (this.telegraphRect) {
             this.telegraphRect
               .setPosition(centerX, boss.y - 34)
               .setSize(680, 10)
-              .setFillStyle(0x22d3ee, 0.38)
+              .setFillStyle(0x22d3ee, 0.42)
               .setVisible(true);
           }
         } else if (mode === 1) {
-          // Hydraulic Siege Leap across arena with shockwave on landing
           this.walkerState = 'leap';
-          this.walkerStateTimer = enraged ? 0.62 : 0.8;
+          this.walkerStateTimer = enraged ? 0.54 : 0.68;
           this.walkerLeapStartX = boss.x;
           this.walkerLeapTargetX = boss.x > centerX ? minX + 35 : maxX - 35;
           soundManager.jump();
         } else {
-          // Arc Mortar Salvo (+ aimed suppressive shot in Phase 2)
           const dir = playerX < boss.x ? -1 : 1;
-          const count = enraged ? 5 : 4;
+          const count = enraged ? 6 : 5;
           for (let i = 0; i < count; i++) {
             this.projectiles.spawnEnemyBullet(
               boss.x + dir * 24,
               boss.y - 52,
-              dir * (105 + i * 68),
-              -265 - (i % 2) * 45,
+              dir * (95 + i * 64),
+              -275 - (i % 2) * 48,
               'proj_enemy_big',
               420,
             );
           }
-          if (enraged) {
-            const aim = Math.atan2(playerY - 26 - (boss.y - 34), playerX - boss.x);
+          const aim = Math.atan2(playerY - 26 - (boss.y - 34), playerX - boss.x);
+          [-0.12, 0, 0.12].forEach((off) => {
             this.projectiles.spawnEnemyBullet(
               boss.x + dir * 36,
               boss.y - 34,
-              Math.cos(aim) * 290,
-              Math.sin(aim) * 290,
+              Math.cos(aim + off) * 320,
+              Math.sin(aim + off) * 320,
               'proj_enemy',
             );
-          }
+          });
           soundManager.explosion(false);
-          this.attackTimer = enraged ? 0.82 : 1.2;
+          this.attackTimer = enraged ? 0.62 : 0.88;
         }
       }
     } else if (this.walkerState === 'telegraph_rail') {
       boss.setFlipX(playerX > boss.x);
       boss.y = 320;
       if (this.telegraphRect) {
-        const flash = Math.floor(this.scene.time.now / 60) % 2 === 0;
-        this.telegraphRect.setAlpha(flash ? 0.45 : 0.16);
+        const flash = Math.floor(this.scene.time.now / 55) % 2 === 0;
+        this.telegraphRect.setAlpha(flash ? 0.48 : 0.18);
       }
       this.walkerStateTimer -= dt;
       if (this.walkerStateTimer <= 0) {
         if (this.telegraphRect) this.telegraphRect.setVisible(false);
         const dir = playerX < boss.x ? -1 : 1;
         const aim = Math.atan2(playerY - 28 - (boss.y - 34), playerX - boss.x);
-        const spread = enraged ? [-0.28, -0.14, 0, 0.14, 0.28] : [-0.16, 0, 0.16];
-        const railSpd = enraged ? 360 : 330;
+        const spread = enraged ? [-0.34, -0.2, -0.08, 0, 0.08, 0.2, 0.34] : [-0.24, -0.12, 0, 0.12, 0.24];
+        const railSpd = enraged ? 390 : 350;
         spread.forEach((off) => {
           this.projectiles.spawnEnemyBullet(
             boss.x + dir * 42,
@@ -331,13 +444,13 @@ export class BossManager {
         });
         soundManager.shoot('laser');
         this.walkerState = 'patrol';
-        this.attackTimer = enraged ? 0.78 : 1.15;
+        this.attackTimer = enraged ? 0.58 : 0.85;
       }
     } else if (this.walkerState === 'leap') {
-      const total = enraged ? 0.62 : 0.8;
+      const total = enraged ? 0.54 : 0.68;
       const t = Phaser.Math.Clamp(1 - this.walkerStateTimer / total, 0, 1);
       boss.x = Phaser.Math.Linear(this.walkerLeapStartX, this.walkerLeapTargetX, t);
-      boss.y = 314 - Math.sin(t * Math.PI) * 145;
+      boss.y = 314 - Math.sin(t * Math.PI) * 150;
       boss.setFlipX(this.walkerLeapTargetX > this.walkerLeapStartX);
       boss.setRotation(Math.sin(t * Math.PI) * (this.walkerLeapTargetX > this.walkerLeapStartX ? 0.08 : -0.08));
       this.walkerStateTimer -= dt;
@@ -345,17 +458,18 @@ export class BossManager {
         boss.y = 314;
         boss.setRotation(0);
         soundManager.explosion(false);
-        this.spawnBossBurst(boss.x, 388, 10);
-        // Twin ground-skimming shockwave bolts (+ angled flak in Phase 2)
-        const waveSpd = enraged ? 310 : 275;
+        this.spawnBossBurst(boss.x, 388, 12);
+        const waveSpd = enraged ? 340 : 300;
         this.projectiles.spawnEnemyBullet(boss.x - 36, 376, -waveSpd, 0, 'proj_enemy_big');
         this.projectiles.spawnEnemyBullet(boss.x + 36, 376, waveSpd, 0, 'proj_enemy_big');
+        this.projectiles.spawnEnemyBullet(boss.x - 24, 356, -185, -235, 'proj_enemy', 420);
+        this.projectiles.spawnEnemyBullet(boss.x + 24, 356, 185, -235, 'proj_enemy', 420);
         if (enraged) {
-          this.projectiles.spawnEnemyBullet(boss.x - 24, 356, -175, -225, 'proj_enemy', 420);
-          this.projectiles.spawnEnemyBullet(boss.x + 24, 356, 175, -225, 'proj_enemy', 420);
+          this.projectiles.spawnEnemyBullet(boss.x - 16, 356, -95, -260, 'proj_enemy_big', 420);
+          this.projectiles.spawnEnemyBullet(boss.x + 16, 356, 95, -260, 'proj_enemy_big', 420);
         }
         this.walkerState = 'patrol';
-        this.attackTimer = enraged ? 0.72 : 1.1;
+        this.attackTimer = enraged ? 0.56 : 0.82;
       }
     }
   }
@@ -364,14 +478,14 @@ export class BossManager {
     const boss = this.mainBody!;
     void centerX;
 
-    if (this.hp <= this.maxHp * 0.5 && this.phase === 1) {
+    if (this.hp <= this.maxHp * 0.55 && this.phase === 1) {
       this.phase = 2;
       soundManager.bossWarning();
       soundManager.dragonRoar();
       this.spawnBossBurst(boss.x, boss.y, 18);
-      boss.anims.timeScale = 1.45;
+      boss.anims.timeScale = 1.55;
       if (this.dragonState === 'hover') {
-        this.attackTimer = Math.min(this.attackTimer, 0.25);
+        this.attackTimer = Math.min(this.attackTimer, 0.2);
       }
     }
 
@@ -380,7 +494,7 @@ export class BossManager {
     if (enraged) {
       this.dragonEmberTick -= dt;
       if (this.dragonEmberTick <= 0) {
-        this.dragonEmberTick = 0.14;
+        this.dragonEmberTick = 0.12;
         const ember = this.scene.add
           .rectangle(boss.x + (Math.random() - 0.5) * 44, boss.y + (Math.random() - 0.5) * 30, 5, 5, 0xf97316, 0.9)
           .setDepth(18);
@@ -403,7 +517,7 @@ export class BossManager {
       fb.rotation += dt * 9;
       if (fb.y >= 390) {
         const fx = Phaser.Math.Clamp(fb.x, this.arenaLeft + 24, this.arenaRight - 24);
-        this.spawnDragonFloorFire(fx, 396, enraged ? 2.8 : 2.3);
+        this.spawnDragonFloorFire(fx, 396, enraged ? 3.2 : 2.5);
         this.spawnBossBurst(fx, 390, 7);
         soundManager.fireballImpact();
         fb.destroy();
@@ -412,10 +526,10 @@ export class BossManager {
     }
 
     if (this.dragonState === 'hover') {
-      const hoverX = this.arenaRight - 145 + Math.sin(this.elapsed * (enraged ? 1.75 : 1.25)) * 72;
-      const hoverY = 212 + Math.cos(this.elapsed * (enraged ? 3.0 : 2.3)) * 30;
-      boss.x = Phaser.Math.Linear(boss.x, hoverX, Math.min(1, dt * 5.2));
-      boss.y = Phaser.Math.Linear(boss.y, hoverY, Math.min(1, dt * 5.2));
+      const hoverX = this.arenaRight - 145 + Math.sin(this.elapsed * (enraged ? 1.95 : 1.45)) * 78;
+      const hoverY = 212 + Math.cos(this.elapsed * (enraged ? 3.2 : 2.5)) * 34;
+      boss.x = Phaser.Math.Linear(boss.x, hoverX, Math.min(1, dt * 6.0));
+      boss.y = Phaser.Math.Linear(boss.y, hoverY, Math.min(1, dt * 6.0));
       this.dragonFacingLeft = playerX <= boss.x + 24;
       boss.setFlipX(!this.dragonFacingLeft);
       boss.setRotation(0);
@@ -425,14 +539,14 @@ export class BossManager {
         this.dragonCycleIdx = (this.dragonCycleIdx + 1) % 3;
         if (nextAttack === 0) {
           this.dragonState = 'telegraph_breath';
-          this.dragonStateTimer = enraged ? 0.38 : 0.52;
+          this.dragonStateTimer = enraged ? 0.3 : 0.4;
           soundManager.dragonRoar();
         } else if (nextAttack === 1) {
           this.dragonState = 'telegraph_fireball';
-          this.dragonStateTimer = enraged ? 0.32 : 0.44;
+          this.dragonStateTimer = enraged ? 0.26 : 0.35;
         } else {
           this.dragonState = 'telegraph_swoop';
-          this.dragonStateTimer = enraged ? 0.38 : 0.5;
+          this.dragonStateTimer = enraged ? 0.32 : 0.42;
           this.dragonFacingLeft = true;
           boss.setFlipX(false);
           if (this.dragonSwoopWarning) {
@@ -441,28 +555,28 @@ export class BossManager {
         }
       }
     } else if (this.dragonState === 'telegraph_breath') {
-      boss.x = Phaser.Math.Linear(boss.x, this.arenaRight - 125, Math.min(1, dt * 5.5));
-      boss.y = Phaser.Math.Linear(boss.y, 232, Math.min(1, dt * 5.5));
+      boss.x = Phaser.Math.Linear(boss.x, this.arenaRight - 125, Math.min(1, dt * 6));
+      boss.y = Phaser.Math.Linear(boss.y, 232, Math.min(1, dt * 6));
       this.dragonFacingLeft = playerX <= boss.x + 24;
       boss.setFlipX(!this.dragonFacingLeft);
       this.dragonStateTimer -= dt;
       if (this.dragonStateTimer <= 0) {
         this.dragonState = 'breath';
-        this.dragonStateTimer = enraged ? 1.4 : 1.18;
+        this.dragonStateTimer = enraged ? 1.55 : 1.3;
         this.dragonBreathTick = 0;
       }
     } else if (this.dragonState === 'breath') {
-      const totalDur = enraged ? 1.4 : 1.18;
+      const totalDur = enraged ? 1.55 : 1.3;
       const t = Phaser.Math.Clamp(1 - this.dragonStateTimer / totalDur, 0, 1);
-      boss.y = 234 + Math.sin(this.elapsed * 7) * 4;
-      const sweep = 0.12 + Math.sin(t * Math.PI) * (enraged ? 0.7 : 0.6);
+      boss.y = 234 + Math.sin(this.elapsed * 8) * 4;
+      const sweep = 0.1 + Math.sin(t * Math.PI) * (enraged ? 0.78 : 0.65);
       const baseAngle = this.dragonFacingLeft ? Math.PI - sweep : sweep;
 
       this.dragonBreathTick -= dt;
       if (this.dragonBreathTick <= 0) {
-        this.dragonBreathTick = enraged ? 0.065 : 0.082;
+        this.dragonBreathTick = enraged ? 0.055 : 0.07;
         const mouth = this.getDragonMouthPos();
-        const spd = enraged ? 360 : 320;
+        const spd = enraged ? 390 : 345;
         this.projectiles.spawnEnemyBullet(
           mouth.x,
           mouth.y,
@@ -470,16 +584,16 @@ export class BossManager {
           Math.sin(baseAngle) * spd,
           'proj_dragon_flame',
         );
+        const upperAngle = baseAngle + (this.dragonFacingLeft ? 0.14 : -0.14);
+        const lowerAngle = baseAngle - (this.dragonFacingLeft ? 0.12 : -0.12);
+        this.projectiles.spawnEnemyBullet(
+          mouth.x,
+          mouth.y,
+          Math.cos(upperAngle) * (spd - 24),
+          Math.sin(upperAngle) * (spd - 24),
+          'proj_dragon_flame',
+        );
         if (enraged) {
-          const upperAngle = baseAngle + (this.dragonFacingLeft ? 0.14 : -0.14);
-          const lowerAngle = baseAngle - (this.dragonFacingLeft ? 0.12 : -0.12);
-          this.projectiles.spawnEnemyBullet(
-            mouth.x,
-            mouth.y,
-            Math.cos(upperAngle) * (spd - 24),
-            Math.sin(upperAngle) * (spd - 24),
-            'proj_dragon_flame',
-          );
           this.projectiles.spawnEnemyBullet(
             mouth.x,
             mouth.y,
@@ -494,11 +608,11 @@ export class BossManager {
       this.dragonStateTimer -= dt;
       if (this.dragonStateTimer <= 0) {
         this.dragonState = 'hover';
-        this.attackTimer = enraged ? 0.72 : 1.1;
+        this.attackTimer = enraged ? 0.52 : 0.78;
       }
     } else if (this.dragonState === 'telegraph_fireball') {
-      boss.x = Phaser.Math.Linear(boss.x, this.arenaRight - 135, Math.min(1, dt * 5.5));
-      boss.y = Phaser.Math.Linear(boss.y, 174, Math.min(1, dt * 5.5));
+      boss.x = Phaser.Math.Linear(boss.x, this.arenaRight - 135, Math.min(1, dt * 6));
+      boss.y = Phaser.Math.Linear(boss.y, 174, Math.min(1, dt * 6));
       this.dragonFacingLeft = playerX <= boss.x + 24;
       boss.setFlipX(!this.dragonFacingLeft);
       boss.setRotation(this.dragonFacingLeft ? 0.12 : -0.12);
@@ -506,9 +620,9 @@ export class BossManager {
       if (this.dragonStateTimer <= 0) {
         const mouth = this.getDragonMouthPos();
         const dir = this.dragonFacingLeft ? -1 : 1;
-        const vxList = enraged ? [85, 150, 215, 280, 345, 410] : [105, 195, 285, 375];
+        const vxList = enraged ? [75, 135, 195, 255, 315, 375, 435] : [90, 165, 240, 315, 390];
         vxList.forEach((vxMag, idx) => {
-          const vy = -265 - (idx % 2) * 50;
+          const vy = -275 - (idx % 2) * 52;
           const fb = this.projectiles.spawnEnemyBullet(
             mouth.x,
             mouth.y,
@@ -521,24 +635,24 @@ export class BossManager {
         });
         soundManager.explosion(false);
         this.dragonState = 'fireball';
-        this.dragonStateTimer = 0.28;
+        this.dragonStateTimer = 0.22;
       }
     } else if (this.dragonState === 'fireball') {
       boss.setRotation(0);
       this.dragonStateTimer -= dt;
       if (this.dragonStateTimer <= 0) {
         this.dragonState = 'hover';
-        this.attackTimer = enraged ? 0.75 : 1.15;
+        this.attackTimer = enraged ? 0.54 : 0.8;
       }
     } else if (this.dragonState === 'telegraph_swoop') {
-      boss.x = Phaser.Math.Linear(boss.x, this.arenaRight - 96, Math.min(1, dt * 7.5));
-      boss.y = Phaser.Math.Linear(boss.y, 194, Math.min(1, dt * 7.5));
+      boss.x = Phaser.Math.Linear(boss.x, this.arenaRight - 96, Math.min(1, dt * 8));
+      boss.y = Phaser.Math.Linear(boss.y, 194, Math.min(1, dt * 8));
       this.dragonFacingLeft = true;
       boss.setFlipX(false);
       boss.setRotation(-0.08);
       if (this.dragonSwoopWarning) {
-        const blink = Math.floor(this.scene.time.now / 70) % 2 === 0;
-        this.dragonSwoopWarning.setAlpha(blink ? 0.34 : 0.12);
+        const blink = Math.floor(this.scene.time.now / 65) % 2 === 0;
+        this.dragonSwoopWarning.setAlpha(blink ? 0.38 : 0.14);
       }
       this.dragonStateTimer -= dt;
       if (this.dragonStateTimer <= 0) {
@@ -548,26 +662,26 @@ export class BossManager {
         this.dragonSwoopStartX = boss.x;
         this.dragonSwoopStartY = boss.y;
         this.dragonState = 'swoop';
-        this.dragonStateTimer = enraged ? 0.82 : 1.05;
-        this.dragonBreathTick = 0.18;
+        this.dragonStateTimer = enraged ? 0.72 : 0.92;
+        this.dragonBreathTick = 0.14;
         soundManager.dragonRoar();
       }
     } else if (this.dragonState === 'swoop') {
-      const totalDur = enraged ? 0.82 : 1.05;
+      const totalDur = enraged ? 0.72 : 0.92;
       const t = Phaser.Math.Clamp(1 - this.dragonStateTimer / totalDur, 0, 1);
       const arc = Math.sin(t * Math.PI);
       boss.x = this.dragonSwoopStartX - arc * 420;
       boss.y = this.dragonSwoopStartY + arc * 142;
       boss.setRotation(-0.14);
 
-      if (t >= 0.22 && t <= 0.78) {
+      if (t >= 0.18 && t <= 0.82) {
         this.dragonBreathTick -= dt;
         if (this.dragonBreathTick <= 0) {
-          this.dragonBreathTick = enraged ? 0.16 : 0.22;
-          const emberCount = enraged ? 4 : 3;
+          this.dragonBreathTick = enraged ? 0.13 : 0.17;
+          const emberCount = enraged ? 5 : 4;
           for (let i = 0; i < emberCount; i++) {
-            const spreadVx = -145 + i * 72;
-            this.projectiles.spawnEnemyBullet(boss.x - 20, boss.y + 12, spreadVx, 185, 'proj_enemy');
+            const spreadVx = -160 + i * 75;
+            this.projectiles.spawnEnemyBullet(boss.x - 20, boss.y + 12, spreadVx, 200, 'proj_enemy');
           }
         }
       }
@@ -576,7 +690,7 @@ export class BossManager {
       if (this.dragonStateTimer <= 0) {
         this.dragonState = 'hover';
         boss.setRotation(0);
-        this.attackTimer = enraged ? 0.68 : 1.05;
+        this.attackTimer = enraged ? 0.5 : 0.75;
       }
     }
 
@@ -611,7 +725,7 @@ export class BossManager {
   }
 
   private spawnDragonFloorFire(x: number, groundY: number, durationSec: number): void {
-    if (this.dragonFloorFires.length >= 8) {
+    if (this.dragonFloorFires.length >= 10) {
       const oldest = this.dragonFloorFires.shift()!;
       oldest.sprite.destroy();
     }
@@ -647,7 +761,7 @@ export class BossManager {
   }
 
   public isTouchingHazard(playerBounds: Phaser.Geom.Rectangle): boolean {
-    if (!this.active || this.defeated || this.stageId !== 2) return false;
+    if (!this.active || this.defeated || this.archetype !== 2) return false;
     for (const ff of this.dragonFloorFires) {
       if (!ff.sprite.active || ff.life < 0.15) continue;
       const b = ff.sprite.getBounds();
@@ -659,30 +773,50 @@ export class BossManager {
     return false;
   }
 
-  private updateBoss3(dt: number, centerX: number): void {
+  private updateBoss3(dt: number, centerX: number, playerX: number, playerY: number): void {
     void dt;
     const boss = this.mainBody!;
-    boss.x = centerX + Math.sin(this.elapsed * 1.1) * 210;
-    boss.y = 122 + Math.cos(this.elapsed * 2.1) * 18;
-    boss.setFlipX(Math.cos(this.elapsed * 1.1) > 0);
+    if (this.hp <= this.maxHp * 0.55 && this.phase === 1) {
+      this.phase = 2;
+      soundManager.bossWarning();
+      this.spawnBossBurst(boss.x, boss.y, 16);
+    }
+    const enraged = this.phase === 2;
+    boss.x = centerX + Math.sin(this.elapsed * (enraged ? 1.55 : 1.25)) * 225;
+    boss.y = 122 + Math.cos(this.elapsed * (enraged ? 2.8 : 2.2)) * 22;
+    boss.setFlipX(Math.cos(this.elapsed * (enraged ? 1.55 : 1.25)) > 0);
 
     if (this.attackTimer <= 0) {
       this.attackStep = (this.attackStep + 1) % 3;
       if (this.attackStep === 2 && this.telegraphRect) {
-        this.attackTimer = 2.0;
-        this.telegraphRect.setPosition(centerX, 366).setSize(680, 16).setFillStyle(0x67e8f9, 0.35).setVisible(true);
-        this.scene.time.delayedCall(650, () => {
+        this.attackTimer = enraged ? 1.25 : 1.55;
+        this.telegraphRect.setPosition(centerX, 366).setSize(680, 16).setFillStyle(0x67e8f9, 0.38).setVisible(true);
+        this.scene.time.delayedCall(500, () => {
           if (!this.active || this.defeated || !this.telegraphRect) return;
           this.telegraphRect.setVisible(false);
-          for (let x = this.arenaLeft + 40; x < this.arenaRight - 40; x += 90) {
-            this.projectiles.spawnEnemyBullet(x, 366, -180, 0, 'proj_enemy_big');
-            this.projectiles.spawnEnemyBullet(x, 366, 180, 0, 'proj_enemy_big');
+          for (let x = this.arenaLeft + 40; x < this.arenaRight - 40; x += 80) {
+            this.projectiles.spawnEnemyBullet(x, 366, -210, 0, 'proj_enemy_big');
+            this.projectiles.spawnEnemyBullet(x, 366, 210, 0, 'proj_enemy_big');
           }
         });
+      } else if (this.attackStep === 1) {
+        this.attackTimer = enraged ? 0.72 : 0.95;
+        const ang = Math.atan2(playerY - 24 - boss.y, playerX - boss.x);
+        const fan = enraged ? [-0.28, -0.14, 0, 0.14, 0.28] : [-0.18, 0, 0.18];
+        fan.forEach((off) => {
+          this.projectiles.spawnEnemyBullet(
+            boss.x,
+            boss.y + 18,
+            Math.cos(ang + off) * 290,
+            Math.sin(ang + off) * 290,
+            'proj_enemy_big',
+          );
+        });
       } else {
-        this.attackTimer = 1.25;
-        for (let i = -1; i <= 1; i++) {
-          this.projectiles.spawnEnemyBullet(boss.x + i * 36, boss.y + 26, i * 65, 225, 'proj_enemy');
+        this.attackTimer = enraged ? 0.78 : 1.0;
+        const count = enraged ? 3 : 2;
+        for (let i = -count; i <= count; i++) {
+          this.projectiles.spawnEnemyBullet(boss.x + i * 28, boss.y + 26, i * 65, 250, 'proj_enemy');
         }
       }
     }
@@ -691,39 +825,41 @@ export class BossManager {
   private updateBoss4(dt: number, centerX: number, playerX: number, playerY: number): void {
     void dt;
     const boss = this.mainBody!;
-    if (this.hp <= this.maxHp * 0.5 && this.phase === 1) {
+    if (this.hp <= this.maxHp * 0.55 && this.phase === 1) {
       this.phase = 2;
       soundManager.bossWarning();
+      this.spawnBossBurst(boss.x, boss.y, 16);
     }
 
     const enraged = this.phase === 2;
-    boss.x = centerX + Math.cos(this.elapsed * (enraged ? 1.45 : 0.95)) * 205;
-    boss.y = 264 + Math.sin(this.elapsed * 2.4) * 52;
+    boss.x = centerX + Math.cos(this.elapsed * (enraged ? 1.65 : 1.15)) * 215;
+    boss.y = 264 + Math.sin(this.elapsed * 2.7) * 56;
     boss.setFlipX(playerX > boss.x);
 
     if (this.attackTimer <= 0) {
-      this.attackTimer = enraged ? 1.05 : 1.4;
+      this.attackTimer = enraged ? 0.76 : 1.05;
       this.attackStep = (this.attackStep + 1) % 3;
       if (this.attackStep === 0 && this.telegraphRect) {
-        // Telegraphed neon skyline laser sweep
         const sweepY = playerY < 320 ? 260 : 356;
-        this.telegraphRect.setPosition(centerX, sweepY).setSize(680, 14).setFillStyle(0xe879f9, 0.42).setVisible(true);
-        this.scene.time.delayedCall(540, () => {
+        this.telegraphRect.setPosition(centerX, sweepY).setSize(680, 14).setFillStyle(0xe879f9, 0.44).setVisible(true);
+        this.scene.time.delayedCall(420, () => {
           if (!this.active || this.defeated || !this.telegraphRect) return;
           this.telegraphRect.setVisible(false);
-          for (let i = -2; i <= 2; i++) {
+          const span = enraged ? 3 : 2;
+          for (let i = -span; i <= span; i++) {
             const ang = (playerX < boss.x ? Math.PI : 0) + i * 0.14;
-            this.projectiles.spawnEnemyBullet(boss.x, boss.y - 20, Math.cos(ang) * 310, Math.sin(ang) * 310, 'proj_enemy_big');
+            this.projectiles.spawnEnemyBullet(boss.x, boss.y - 20, Math.cos(ang) * 340, Math.sin(ang) * 340, 'proj_enemy_big');
           }
         });
       } else {
         const ang = Math.atan2(playerY - 24 - (boss.y - 24), playerX - boss.x);
-        for (let i = -1; i <= 1; i++) {
+        const span = enraged ? 2 : 1;
+        for (let i = -span; i <= span; i++) {
           this.projectiles.spawnEnemyBullet(
             boss.x,
             boss.y - 24,
-            Math.cos(ang + i * 0.18) * 265,
-            Math.sin(ang + i * 0.18) * 265,
+            Math.cos(ang + i * 0.18) * 295,
+            Math.sin(ang + i * 0.18) * 295,
             'proj_enemy',
           );
         }
@@ -731,59 +867,80 @@ export class BossManager {
     }
   }
 
-  private updateBoss5(dt: number, centerX: number): void {
+  private updateBoss5(dt: number, centerX: number, playerX: number, playerY: number): void {
     void dt;
     const boss = this.mainBody!;
-    if (this.hp <= this.maxHp * 0.5 && this.phase === 1) {
+    if (this.hp <= this.maxHp * 0.55 && this.phase === 1) {
       this.phase = 2;
       soundManager.bossWarning();
-      this.spawnBossBurst(boss.x, boss.y, 14);
+      this.spawnBossBurst(boss.x, boss.y, 16);
     }
 
     const enraged = this.phase === 2;
-    boss.x = centerX + Math.sin(this.elapsed * (enraged ? 1.45 : 1.0)) * 180;
-    boss.y = 196 + Math.sin(this.elapsed * 2.3) * 34;
+    boss.x = centerX + Math.sin(this.elapsed * (enraged ? 1.6 : 1.15)) * 190;
+    boss.y = 196 + Math.sin(this.elapsed * 2.5) * 38;
 
     this.subParts.forEach((sp) => {
       if (!sp.active || !sp.getData('isShield')) return;
       const idx = (sp.getData('orbitIdx') as number) || 0;
-      const ang = this.elapsed * (enraged ? 2.8 : 2.1) + (idx * Math.PI * 2) / 3;
-      sp.setPosition(boss.x + Math.cos(ang) * 76, boss.y + Math.sin(ang) * 68);
+      const total = (sp.getData('orbitTotal') as number) || 3;
+      const ang = this.elapsed * (enraged ? 3.2 : 2.3) + (idx * Math.PI * 2) / total;
+      sp.setPosition(boss.x + Math.cos(ang) * 80, boss.y + Math.sin(ang) * 70);
     });
 
     if (this.attackTimer <= 0) {
-      this.attackTimer = enraged ? 1.15 : 1.5;
+      this.attackTimer = enraged ? 0.8 : 1.08;
       this.attackStep = (this.attackStep + 1) % 3;
       if (this.attackStep === 0) {
-        const ringCount = enraged ? 10 : 8;
+        const ringCount = enraged ? 12 : 10;
         for (let i = 0; i < ringCount; i++) {
           const ang = this.elapsed + (i * Math.PI * 2) / ringCount;
-          this.projectiles.spawnEnemyBullet(boss.x, boss.y, Math.cos(ang) * 210, Math.sin(ang) * 210, 'proj_enemy');
+          this.projectiles.spawnEnemyBullet(boss.x, boss.y, Math.cos(ang) * 235, Math.sin(ang) * 235, 'proj_enemy');
         }
+      } else if (this.attackStep === 1) {
+        const ang = Math.atan2(playerY - 24 - boss.y, playerX - boss.x);
+        [-0.22, 0, 0.22].forEach((off) => {
+          this.projectiles.spawnEnemyBullet(boss.x, boss.y, Math.cos(ang + off) * 305, Math.sin(ang + off) * 305, 'proj_enemy_big');
+        });
       } else {
-        for (let i = -2; i <= 2; i++) {
-          this.projectiles.spawnEnemyBullet(centerX + i * 115, 42, 0, enraged ? 250 : 210, 'proj_enemy_big');
+        const count = enraged ? 3 : 2;
+        for (let i = -count; i <= count; i++) {
+          this.projectiles.spawnEnemyBullet(centerX + i * 105, 42, 0, enraged ? 275 : 235, 'proj_enemy_big');
         }
       }
     }
   }
 
-  private updateBoss6(dt: number, centerX: number): void {
+  private updateBoss6(dt: number, centerX: number, playerX: number, playerY: number): void {
     void dt;
     const boss = this.mainBody!;
-    boss.x = centerX + Math.sin(this.elapsed * 0.8) * 195;
-    boss.y = 142 + Math.sin(this.elapsed * 1.8) * 16;
+    if (this.hp <= this.maxHp * 0.55 && this.phase === 1) {
+      this.phase = 2;
+      soundManager.bossWarning();
+      this.spawnBossBurst(boss.x, boss.y, 16);
+    }
+    const enraged = this.phase === 2;
+    boss.x = centerX + Math.sin(this.elapsed * (enraged ? 1.3 : 0.95)) * 210;
+    boss.y = 142 + Math.sin(this.elapsed * 2.1) * 20;
 
     if (this.attackTimer <= 0) {
-      this.attackTimer = 1.3;
+      this.attackTimer = enraged ? 0.72 : 0.98;
       this.attackStep = (this.attackStep + 1) % 3;
       if (this.attackStep === 0) {
-        for (let i = -1; i <= 1; i++) {
-          this.projectiles.spawnEnemyBullet(boss.x - 58, boss.y + 8, -230, 120 + i * 45, 'proj_enemy_big');
+        const ang = Math.atan2(playerY - 24 - boss.y, playerX - boss.x);
+        const fan = enraged ? [-0.3, -0.15, 0, 0.15, 0.3] : [-0.2, 0, 0.2];
+        fan.forEach((off) => {
+          this.projectiles.spawnEnemyBullet(boss.x, boss.y + 18, Math.cos(ang + off) * 285, Math.sin(ang + off) * 285, 'proj_enemy_big');
+        });
+      } else if (this.attackStep === 1) {
+        for (let i = -2; i <= 2; i++) {
+          this.projectiles.spawnEnemyBullet(boss.x - 42, boss.y + 8, -240, 120 + i * 45, 'proj_enemy_big');
+          this.projectiles.spawnEnemyBullet(boss.x + 42, boss.y + 8, 240, 120 + i * 45, 'proj_enemy_big');
         }
       } else {
-        this.projectiles.spawnEnemyBullet(boss.x, boss.y + 32, -80, 175, 'proj_enemy_big', 220);
-        this.projectiles.spawnEnemyBullet(boss.x, boss.y + 32, 80, 175, 'proj_enemy_big', 220);
+        this.projectiles.spawnEnemyBullet(boss.x, boss.y + 32, -135, 195, 'proj_enemy_big', 220);
+        this.projectiles.spawnEnemyBullet(boss.x, boss.y + 32, 0, 210, 'proj_enemy_big', 220);
+        this.projectiles.spawnEnemyBullet(boss.x, boss.y + 32, 135, 195, 'proj_enemy_big', 220);
       }
     }
   }
@@ -791,39 +948,37 @@ export class BossManager {
   private updateBoss7(dt: number, centerX: number, playerX: number, playerY: number): void {
     void dt;
     const boss = this.mainBody!;
-    if (this.hp <= this.maxHp * 0.5 && this.phase === 1) {
+    if (this.hp <= this.maxHp * 0.55 && this.phase === 1) {
       this.phase = 2;
       soundManager.bossWarning();
       this.spawnBossBurst(boss.x, boss.y, 16);
     }
 
     const enraged = this.phase === 2;
-    const speed = enraged ? 1.85 : 1.15;
-    boss.x = centerX + Math.sin(this.elapsed * speed) * 215;
-    boss.y = 212 + Math.sin(this.elapsed * 2.4) * 58;
+    const speed = enraged ? 2.15 : 1.45;
+    boss.x = centerX + Math.sin(this.elapsed * speed) * 220;
+    boss.y = 212 + Math.sin(this.elapsed * 2.7) * 62;
     boss.setFlipX(playerX > boss.x);
 
     if (this.attackTimer <= 0) {
-      this.attackTimer = enraged ? 0.95 : 1.4;
+      this.attackTimer = enraged ? 0.68 : 0.98;
       this.attackStep = (this.attackStep + 1) % 3;
 
       if (this.attackStep === 0) {
-        // Quantum Prism Ring Burst
-        const rays = enraged ? 8 : 6;
+        const rays = enraged ? 12 : 8;
         for (let i = 0; i < rays; i++) {
           const a = this.elapsed + (i * Math.PI * 2) / rays;
-          this.projectiles.spawnEnemyBullet(boss.x, boss.y, Math.cos(a) * 225, Math.sin(a) * 225, 'proj_acid');
+          this.projectiles.spawnEnemyBullet(boss.x, boss.y, Math.cos(a) * 255, Math.sin(a) * 255, 'proj_acid');
         }
       } else {
-        // Aimed Tri-Beam Quantum Fan
         const ang = Math.atan2(playerY - 24 - boss.y, playerX - boss.x);
-        const fan = enraged ? [-0.3, -0.15, 0, 0.15, 0.3] : [-0.22, 0, 0.22];
+        const fan = enraged ? [-0.34, -0.17, 0, 0.17, 0.34] : [-0.24, -0.08, 0.08, 0.24];
         fan.forEach((off) => {
           this.projectiles.spawnEnemyBullet(
             boss.x,
             boss.y,
-            Math.cos(ang + off) * 275,
-            Math.sin(ang + off) * 275,
+            Math.cos(ang + off) * 305,
+            Math.sin(ang + off) * 305,
             'proj_acid',
           );
         });
@@ -837,7 +992,7 @@ export class BossManager {
     if (this.hp <= this.maxHp * 0.5 && this.phase === 1) {
       this.phase = 2;
       boss.setTexture('boss_8_voidcore');
-      boss.setScale(0.4);
+      boss.setScale(0.42);
       (boss.body as Phaser.Physics.Arcade.Body).setSize(200, 200, true);
       boss.setPosition(centerX, 200);
       soundManager.explosion(true);
@@ -845,39 +1000,52 @@ export class BossManager {
     }
 
     if (this.phase === 1) {
-      boss.x = centerX + Math.sin(this.elapsed * 1.1) * 205;
+      boss.x = centerX + Math.sin(this.elapsed * 1.35) * 215;
       boss.y = 314;
       boss.setFlipX(playerX > boss.x);
     } else {
-      boss.x = centerX + Math.sin(this.elapsed * 1.7) * 225;
-      boss.y = 195 + Math.cos(this.elapsed * 2.6) * 75;
-      boss.rotation += dt * 1.6;
+      boss.x = centerX + Math.sin(this.elapsed * 1.95) * 230;
+      boss.y = 195 + Math.cos(this.elapsed * 2.9) * 78;
+      boss.rotation += dt * 1.9;
     }
 
     if (this.attackTimer <= 0) {
-      this.attackTimer = this.phase === 2 ? 0.95 : 1.35;
+      this.attackTimer = this.phase === 2 ? 0.68 : 0.96;
       this.attackStep = (this.attackStep + 1) % 3;
       if (this.phase === 1) {
         if (this.attackStep === 0) {
-          for (let i = -2; i <= 2; i++) {
-            this.projectiles.spawnEnemyBullet(boss.x + i * 16, boss.y - 54, i * 95, -240, 'proj_enemy_big', 410);
+          for (let i = -3; i <= 3; i++) {
+            this.projectiles.spawnEnemyBullet(boss.x + i * 16, boss.y - 54, i * 85, -255, 'proj_enemy_big', 410);
           }
         } else {
           const ang = Math.atan2(playerY - 24 - boss.y, playerX - boss.x);
-          for (let i = -1; i <= 1; i++) {
+          for (let i = -2; i <= 2; i++) {
             this.projectiles.spawnEnemyBullet(
               boss.x,
               boss.y - 16,
-              Math.cos(ang + i * 0.18) * 290,
-              Math.sin(ang + i * 0.18) * 290,
+              Math.cos(ang + i * 0.16) * 320,
+              Math.sin(ang + i * 0.16) * 320,
               'proj_enemy',
             );
           }
         }
       } else {
-        for (let i = 0; i < 10; i++) {
-          const ang = this.elapsed * 1.4 + (i * Math.PI * 2) / 10;
-          this.projectiles.spawnEnemyBullet(boss.x, boss.y, Math.cos(ang) * 215, Math.sin(ang) * 215, 'proj_enemy');
+        if (this.attackStep === 0) {
+          const ang = Math.atan2(playerY - 24 - boss.y, playerX - boss.x);
+          for (let i = -2; i <= 2; i++) {
+            this.projectiles.spawnEnemyBullet(
+              boss.x,
+              boss.y,
+              Math.cos(ang + i * 0.14) * 340,
+              Math.sin(ang + i * 0.14) * 340,
+              'proj_enemy_big',
+            );
+          }
+        } else {
+          for (let i = 0; i < 12; i++) {
+            const ang = this.elapsed * 1.6 + (i * Math.PI * 2) / 12;
+            this.projectiles.spawnEnemyBullet(boss.x, boss.y, Math.cos(ang) * 235, Math.sin(ang) * 235, 'proj_enemy');
+          }
         }
       }
     }
@@ -940,12 +1108,13 @@ export class BossManager {
     this.dragonFloorFires.forEach((ff) => ff.sprite.destroy());
     this.dragonFloorFires = [];
     this.projectiles.enemyBullets.clear(true, true);
+    this.callbacks?.onClearMinions?.();
     soundManager.bossDefeat();
 
     const bx = this.mainBody?.x ?? (this.arenaLeft + this.arenaRight) * 0.5;
     const by = this.mainBody?.y ?? 260;
 
-    if (this.stageId === 2 && this.mainBody) {
+    if (this.archetype === 2 && this.mainBody) {
       soundManager.dragonRoar();
       const boss = this.mainBody;
       const startX = boss.x;
@@ -980,10 +1149,9 @@ export class BossManager {
 
       this.scene.time.delayedCall(1580, () => {
         if (!this.scene.sys.isActive()) return;
+        const cb = this.callbacks?.onDefeated;
         this.clearAll();
-        if (this.onDefeatedCallback) {
-          this.onDefeatedCallback();
-        }
+        cb?.();
       });
       return;
     }
@@ -998,10 +1166,9 @@ export class BossManager {
 
     this.scene.time.delayedCall(1250, () => {
       if (!this.scene.sys.isActive()) return;
+      const cb = this.callbacks?.onDefeated;
       this.clearAll();
-      if (this.onDefeatedCallback) {
-        this.onDefeatedCallback();
-      }
+      cb?.();
     });
   }
 

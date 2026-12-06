@@ -14,6 +14,7 @@ export class EnemyManager {
   private projectiles: ProjectileManager;
   private pendingSpawns: EnemySpawnDef[] = [];
   private pendingPods: ScriptedSupplyPodDef[] = [];
+  private isVertical = false;
   private podTimer = 5.5;
   private podCount = 0;
 
@@ -25,15 +26,55 @@ export class EnemyManager {
     this.powerups = scene.physics.add.group();
   }
 
-  public loadStageSpawns(spawns: EnemySpawnDef[], scriptedPods: ScriptedSupplyPodDef[] = []): void {
-    this.pendingSpawns = spawns.map((s) => ({ ...s })).sort((a, b) => a.x - b.x);
-    this.pendingPods = scriptedPods.map((p) => ({ ...p })).sort((a, b) => a.x - b.x);
+  public loadStageSpawns(
+    spawns: EnemySpawnDef[],
+    scriptedPods: ScriptedSupplyPodDef[] = [],
+    isVertical = false,
+  ): void {
+    this.isVertical = isVertical;
+    if (isVertical) {
+      // Sort descending by y so enemies higher up spawn as player climbs upward
+      this.pendingSpawns = spawns.map((s) => ({ ...s })).sort((a, b) => b.y - a.y);
+      this.pendingPods = scriptedPods.map((p) => ({ ...p })).sort((a, b) => b.y - a.y);
+    } else {
+      this.pendingSpawns = spawns.map((s) => ({ ...s })).sort((a, b) => a.x - b.x);
+      this.pendingPods = scriptedPods.map((p) => ({ ...p })).sort((a, b) => a.x - b.x);
+    }
     this.podTimer = 6.5;
   }
 
   public spawnAmbushWave(spawns: EnemySpawnDef[]): void {
     spawns.forEach((def) => {
       this.spawnEnemy(def);
+    });
+  }
+
+  public spawnBossMinion(def: EnemySpawnDef): Phaser.Physics.Arcade.Sprite {
+    const sp = this.spawnEnemy(def);
+    sp.setData('isBossMinion', true);
+    return sp;
+  }
+
+  public countBossMinions(): number {
+    let count = 0;
+    this.enemies.getChildren().forEach((obj) => {
+      const e = obj as Phaser.Physics.Arcade.Sprite;
+      if (e.active && e.getData('isBossMinion')) count++;
+    });
+    return count;
+  }
+
+  public clearBossMinions(): void {
+    const toDestroy: Phaser.Physics.Arcade.Sprite[] = [];
+    this.enemies.getChildren().forEach((obj) => {
+      const e = obj as Phaser.Physics.Arcade.Sprite;
+      if (e.active && e.getData('isBossMinion')) {
+        toDestroy.push(e);
+      }
+    });
+    toDestroy.forEach((e) => {
+      this.spawnExplosion(e.x, e.y - 20, 10, 0xf97316);
+      e.destroy();
     });
   }
 
@@ -44,23 +85,35 @@ export class EnemyManager {
     playerX: number,
     playerY: number,
     bossActive: boolean,
+    camTop = 0,
+    camBottom = 450,
   ): void {
-    while (this.pendingSpawns.length > 0 && this.pendingSpawns[0].x <= camRight + 140) {
-      const def = this.pendingSpawns.shift()!;
-      this.spawnEnemy(def);
-    }
-
-    while (this.pendingPods.length > 0 && this.pendingPods[0].x <= camRight + 40) {
-      const pod = this.pendingPods.shift()!;
-      this.spawnSupplyPod(camRight + 24, pod.y, -1, pod.code);
+    if (this.isVertical) {
+      while (this.pendingSpawns.length > 0 && this.pendingSpawns[0].y >= camTop - 160) {
+        const def = this.pendingSpawns.shift()!;
+        this.spawnEnemy(def);
+      }
+      while (this.pendingPods.length > 0 && this.pendingPods[0].y >= camTop - 110) {
+        const pod = this.pendingPods.shift()!;
+        this.spawnSupplyPod(camRight + 24, pod.y, -1, pod.code);
+      }
+    } else {
+      while (this.pendingSpawns.length > 0 && this.pendingSpawns[0].x <= camRight + 140) {
+        const def = this.pendingSpawns.shift()!;
+        this.spawnEnemy(def);
+      }
+      while (this.pendingPods.length > 0 && this.pendingPods[0].x <= camRight + 40) {
+        const pod = this.pendingPods.shift()!;
+        this.spawnSupplyPod(camRight + 24, pod.y, -1, pod.code);
+      }
     }
 
     this.podTimer -= dt;
     if (this.podTimer <= 0) {
-      this.podTimer = bossActive ? 14.0 : 10.5;
+      this.podTimer = bossActive ? 13.0 : 10.5;
       const fromLeft = this.podCount % 2 === 1;
       const spawnX = fromLeft ? camLeft - 24 : camRight + 24;
-      const spawnY = 92 + (this.podCount % 3) * 28;
+      const spawnY = this.isVertical ? camTop + 88 + (this.podCount % 3) * 44 : 92 + (this.podCount % 3) * 28;
       this.spawnSupplyPod(spawnX, spawnY, fromLeft ? 1 : -1, POWERUP_ROTATION[this.podCount % POWERUP_ROTATION.length]);
       this.podCount++;
     }
@@ -81,7 +134,12 @@ export class EnemyManager {
     this.enemies.getChildren().forEach((obj) => {
       const e = obj as Phaser.Physics.Arcade.Sprite;
       if (!e.active) return;
-      if (e.x < camLeft - 220 || e.y > 510) {
+      if (this.isVertical) {
+        if (e.y > camBottom + 280 || e.x < camLeft - 240 || e.x > camRight + 240) {
+          e.destroy();
+          return;
+        }
+      } else if (e.x < camLeft - 220 || e.y > 510) {
         e.destroy();
         return;
       }
@@ -118,21 +176,50 @@ export class EnemyManager {
         e.setFlipX(dx < 0);
         const nextShot = (e.getData('nextShot') as number) || 0;
         if (now >= nextShot && dist < 470) {
-          e.setData('nextShot', now + 1700);
+          e.setData('nextShot', now + 1650);
           const ang = Math.atan2(playerY - 26 - (e.y - 20), dx);
           this.projectiles.spawnEnemyBullet(
             e.x + Math.sign(dx || -1) * 16,
             e.y - 20,
-            Math.cos(ang) * 240,
-            Math.sin(ang) * 240,
+            Math.cos(ang) * 245,
+            Math.sin(ang) * 245,
             'proj_enemy',
           );
+        }
+      } else if (kind === 'mini_tank') {
+        const minX = e.getData('minX') as number;
+        const maxX = e.getData('maxX') as number;
+        let dir = e.getData('dir') as number;
+        if (e.x <= minX) dir = 1;
+        else if (e.x >= maxX) dir = -1;
+        e.setData('dir', dir);
+        body.setVelocityX(dir * 54);
+        e.setFlipX(dx > 0); // sprite faces left by default
+
+        const nextShot = (e.getData('nextShot') as number) || 0;
+        if (now >= nextShot && dist < 500) {
+          e.setData('nextShot', now + 1750);
+          const aimX = dx >= 0 ? 1 : -1;
+          // Heavy tank shell + elevated flak arc
+          this.projectiles.spawnEnemyBullet(e.x + aimX * 24, e.y - 28, aimX * 260, -10, 'proj_enemy_big');
+          this.projectiles.spawnEnemyBullet(e.x + aimX * 22, e.y - 32, aimX * 165, -185, 'proj_enemy', 360);
         }
       } else if (kind === 'drone') {
         const baseY = e.getData('baseY') as number;
         e.y = baseY + Math.sin(now * 0.004 + e.x * 0.015) * 22;
-        body.setVelocityX(-85);
-        e.setFlipX(true);
+        if (this.isVertical) {
+          const minX = e.getData('minX') as number;
+          const maxX = e.getData('maxX') as number;
+          let dir = e.getData('dir') as number;
+          if (e.x <= minX) dir = 1;
+          else if (e.x >= maxX) dir = -1;
+          e.setData('dir', dir);
+          body.setVelocityX(dir * 85);
+          e.setFlipX(dir < 0);
+        } else {
+          body.setVelocityX(-85);
+          e.setFlipX(true);
+        }
         const nextShot = (e.getData('nextShot') as number) || 0;
         if (now >= nextShot && dist < 430) {
           e.setData('nextShot', now + 1750);
@@ -205,13 +292,13 @@ export class EnemyManager {
     this.powerups.getChildren().forEach((obj) => {
       const pu = obj as Phaser.Physics.Arcade.Sprite;
       if (!pu.active) return;
-      if (pu.x < camLeft - 140 || pu.y > 500) {
+      if (pu.x < camLeft - 140 || pu.y > camBottom + 120) {
         pu.destroy();
       }
     });
   }
 
-  private spawnEnemy(def: EnemySpawnDef): void {
+  private spawnEnemy(def: EnemySpawnDef): Phaser.Physics.Arcade.Sprite {
     const texMap: Record<EnemyKind, string> = {
       trooper: 'enemy_trooper',
       turret: 'enemy_turret',
@@ -221,6 +308,7 @@ export class EnemyManager {
       acid_mutant: 'enemy_acid_mutant',
       elite_mech: 'enemy_elite_mech',
       bio_pod: 'enemy_bio_pod',
+      mini_tank: 'enemy_mini_tank',
     };
     const scaleMap: Record<EnemyKind, number> = {
       trooper: 0.235,
@@ -231,6 +319,7 @@ export class EnemyManager {
       acid_mutant: 0.23,
       elite_mech: 0.34,
       bio_pod: 0.22,
+      mini_tank: 0.25,
     };
     const hpMap: Record<EnemyKind, number> = {
       trooper: 2,
@@ -241,6 +330,7 @@ export class EnemyManager {
       acid_mutant: 3,
       elite_mech: 10,
       bio_pod: 6,
+      mini_tank: 8,
     };
 
     const flying = def.kind === 'drone' || def.kind === 'jetpack';
@@ -274,6 +364,11 @@ export class EnemyManager {
     } else if (def.kind === 'turret') {
       const srcW = 36 / scale;
       const srcH = 32 / scale;
+      body.setSize(srcW, srcH, false);
+      body.setOffset((256 - srcW) * 0.5, 250 - srcH);
+    } else if (def.kind === 'mini_tank') {
+      const srcW = 54 / scale;
+      const srcH = 38 / scale;
       body.setSize(srcW, srcH, false);
       body.setOffset((256 - srcW) * 0.5, 250 - srcH);
     } else if (def.kind === 'drone') {
@@ -311,6 +406,7 @@ export class EnemyManager {
       jetpack: 250,
       acid_mutant: 300,
       bio_pod: 350,
+      mini_tank: 450,
       elite_mech: 500,
     };
 
@@ -323,7 +419,8 @@ export class EnemyManager {
     e.setData('dir', -1);
     e.setData('baseY', def.y);
     e.setData('nextShot', this.scene.time.now + 700 + Math.random() * 600);
-    e.setData('dropsPowerup', def.kind === 'elite_mech' || def.kind === 'bio_pod');
+    e.setData('dropsPowerup', def.kind === 'elite_mech' || def.kind === 'bio_pod' || def.kind === 'mini_tank');
+    return e;
   }
 
   private spawnSupplyPod(x: number, y: number, dir: number, code: PowerUpCode): void {

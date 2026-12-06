@@ -329,7 +329,14 @@ export class Player {
     return new Phaser.Geom.Rectangle(body.x, body.y, body.width, body.height);
   }
 
-  public update(dt: number, frictionMult: number, windForceX: number, minX: number, maxX: number): void {
+  public update(
+    dt: number,
+    frictionMult: number,
+    windForceX: number,
+    minX: number,
+    maxX: number,
+    safeYThreshold = 425,
+  ): void {
     if (!this.alive) return;
 
     const body = this.sprite.body as Phaser.Physics.Arcade.Body;
@@ -384,7 +391,7 @@ export class Player {
     } else {
       this.airborneTimer += dt;
     }
-    if (grounded && body.y < 425 && !this.standingOnBridge) {
+    if (grounded && body.y < safeYThreshold && !this.standingOnBridge) {
       this.lastSafeX = this.sprite.x;
       this.lastSafeY = this.sprite.y;
     }

@@ -4,7 +4,7 @@ export type PowerUpCode = 'R' | 'S' | 'L' | 'H' | 'B' | 'M';
 
 export type MiniBossKind = 'juggernaut' | 'interceptor' | 'valkyrie';
 
-export type GameScreen = 'splash' | 'title' | 'playing' | 'paused' | 'gameover' | 'victory';
+export type GameScreen = 'splash' | 'title' | 'playing' | 'paused' | 'transition' | 'gameover' | 'victory';
 
 export type DifficultyMode = 'easy' | 'normal' | 'hard';
 
@@ -106,7 +106,25 @@ export type EnemyKind =
   | 'jetpack'
   | 'acid_mutant'
   | 'elite_mech'
-  | 'bio_pod';
+  | 'bio_pod'
+  | 'mini_tank';
+
+export type StageMotif =
+  | 'elevator'
+  | 'foundry'
+  | 'cryo'
+  | 'towers'
+  | 'storm'
+  | 'skytrain'
+  | 'quantum'
+  | 'citadel'
+  | 'jungle'
+  | 'waterfall'
+  | 'highlands'
+  | 'fortress'
+  | 'compound';
+
+export type StageBgmTrack = 'stage' | 'jungle' | 'ascent' | 'fortress';
 
 export interface PlatformDef {
   x: number;
@@ -168,6 +186,7 @@ export interface ScriptedSupplyPodDef {
 
 export interface AmbushDef {
   triggerX: number;
+  triggerY?: number;
   title: string;
   subtitle: string;
   spawns: EnemySpawnDef[];
@@ -175,6 +194,7 @@ export interface AmbushDef {
 
 export interface MiniBossDef {
   triggerX: number;
+  triggerY?: number;
   name: string;
   subtitle: string;
   kind: MiniBossKind;
@@ -187,15 +207,23 @@ export interface HoverbikeZoneDef {
 }
 
 export interface StageConfig {
-  id: number; // 1..8
+  id: number; // 1..25
   name: string;
   subtitle: string;
   bossName: string;
   bossSubtitle: string;
-  length: number;
+  direction: 'horizontal' | 'vertical';
+  length: number; // world width
+  worldHeight: number; // 450 for horizontal, 2800..4000 for vertical climbs
   arenaX: number;
+  arenaY: number; // 0 for horizontal, top boss arena floor Y (396) for vertical
+  spawnX?: number;
+  spawnY?: number;
+  bgKey: string;
+  bgmTrack: StageBgmTrack;
+  musicRate: number;
   palette: StagePalette;
-  motif: 'elevator' | 'foundry' | 'cryo' | 'towers' | 'storm' | 'skytrain' | 'quantum' | 'citadel';
+  motif: StageMotif;
   frictionMultiplier: number; // < 1 for icy stages
   windForceX: number; // periodic wind push
   groundSegments: Array<{ x: number; w: number; y: number }>;
@@ -264,10 +292,12 @@ export interface GameHandle {
 export interface SaveProgress {
   highScore: number;
   unlockedStage: number;
+  highestUnlockedStage: number;
   clearedStages: number[];
   muted: boolean;
   difficulty?: DifficultyMode;
   theme?: ThemeId;
+  campaignV2?: boolean;
 }
 
 declare global {

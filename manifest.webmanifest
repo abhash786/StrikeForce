@@ -1,7 +1,7 @@
 {
   "name": "StrikeForce",
   "short_name": "StrikeForce",
-  "description": "StrikeForce — 8-sector tactical run-and-gun action game.",
+  "description": "StrikeForce — 25-sector tactical run-and-gun action game.",
   "start_url": "./index.html",
   "display": "fullscreen",
   "orientation": "landscape",

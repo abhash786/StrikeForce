@@ -2,15 +2,19 @@ import { DifficultyMode, SaveProgress } from './types';
 import { normalizeThemeId } from './data/themes';
 import { retroController } from './ui/RetroController';
 
-const STORAGE_KEY = 'strikeforce_progress_v1';
+const STORAGE_KEY = 'strikeforce_progress_v2';
+const LEGACY_STORAGE_KEY = 'strikeforce_progress_v1';
+export const TOTAL_STAGES = 25;
 
 const DEFAULT_PROGRESS: SaveProgress = {
   highScore: 0,
-  unlockedStage: 8,
+  unlockedStage: 1,
+  highestUnlockedStage: 1,
   clearedStages: [],
   muted: false,
   difficulty: 'normal',
   theme: 'neon_cyber',
+  campaignV2: true,
 };
 
 const memoryFallback = new Map<string, string>();
@@ -39,54 +43,96 @@ function normalizeDifficulty(val: unknown): DifficultyMode {
   return val === 'easy' || val === 'normal' || val === 'hard' ? val : 'normal';
 }
 
+function sanitizeProgress(raw: Partial<SaveProgress> | null): SaveProgress {
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_PROGRESS, clearedStages: [] };
+  }
+
+  const clearedStages = Array.isArray(raw.clearedStages)
+    ? Array.from(new Set(raw.clearedStages.filter((n) => Number.isInteger(n) && n >= 1 && n <= TOTAL_STAGES))).sort(
+        (a, b) => a - b,
+      )
+    : [];
+
+  const maxCleared = clearedStages.length > 0 ? clearedStages[clearedStages.length - 1] : 0;
+  const rawHighest = Number.isFinite(raw.highestUnlockedStage)
+    ? Number(raw.highestUnlockedStage)
+    : Number.isFinite(raw.unlockedStage)
+      ? Number(raw.unlockedStage)
+      : 1;
+
+  // Migrate legacy v1 records (where unlockedStage defaulted to 8 with 0 cleared stages) cleanly to Stage 1
+  const unlocked = raw.campaignV2
+    ? Math.min(TOTAL_STAGES, Math.max(1, rawHighest, Math.min(TOTAL_STAGES, maxCleared + 1)))
+    : Math.min(TOTAL_STAGES, Math.max(1, maxCleared + 1));
+
+  return {
+    highScore: Number.isFinite(raw.highScore) ? Math.max(0, Math.floor(Number(raw.highScore))) : 0,
+    unlockedStage: unlocked,
+    highestUnlockedStage: unlocked,
+    clearedStages,
+    muted: Boolean(raw.muted),
+    difficulty: normalizeDifficulty(raw.difficulty),
+    theme: normalizeThemeId(raw.theme),
+    campaignV2: true,
+  };
+}
+
 export async function loadProgress(): Promise<SaveProgress> {
   try {
     const storage = window.pillowfort?.storage;
-    const raw = storage
-      ? await Promise.race([
-          storage.get<Partial<SaveProgress> | null>(STORAGE_KEY, null),
-          new Promise<null>((resolve) => setTimeout(() => resolve(null), 600)),
-        ])
-      : (readLocalFallback(STORAGE_KEY) as Partial<SaveProgress> | null);
-
-    if (!raw || typeof raw !== 'object') {
-      return { ...DEFAULT_PROGRESS, clearedStages: [] };
+    let raw: Partial<SaveProgress> | null = null;
+    if (storage) {
+      raw = await Promise.race([
+        storage.get<Partial<SaveProgress> | null>(STORAGE_KEY, null),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 600)),
+      ]);
+      if (!raw) {
+        raw = await Promise.race([
+          storage.get<Partial<SaveProgress> | null>(LEGACY_STORAGE_KEY, null),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 400)),
+        ]);
+      }
     }
-    return {
-      highScore: Number.isFinite(raw.highScore) ? Math.max(0, Number(raw.highScore)) : 0,
-      unlockedStage: Number.isFinite(raw.unlockedStage)
-        ? Math.min(8, Math.max(1, Number(raw.unlockedStage)))
-        : 8,
-      clearedStages: Array.isArray(raw.clearedStages)
-        ? raw.clearedStages.filter((n) => Number.isInteger(n) && n >= 1 && n <= 8)
-        : [],
-      muted: Boolean(raw.muted),
-      difficulty: normalizeDifficulty(raw.difficulty),
-      theme: normalizeThemeId(raw.theme),
-    };
+    if (!raw) {
+      raw =
+        (readLocalFallback(STORAGE_KEY) as Partial<SaveProgress> | null) ??
+        (readLocalFallback(LEGACY_STORAGE_KEY) as Partial<SaveProgress> | null);
+    }
+    return sanitizeProgress(raw);
   } catch {
     return { ...DEFAULT_PROGRESS, clearedStages: [] };
   }
 }
 
 export async function saveProgress(progress: SaveProgress): Promise<void> {
+  const unlocked = Math.min(
+    TOTAL_STAGES,
+    Math.max(1, progress.highestUnlockedStage ?? progress.unlockedStage ?? 1),
+  );
   const payload: SaveProgress = {
     highScore: Math.max(0, Math.floor(progress.highScore)),
-    unlockedStage: Math.min(8, Math.max(1, progress.unlockedStage)),
-    clearedStages: Array.from(new Set(progress.clearedStages)).sort((a, b) => a - b),
+    unlockedStage: unlocked,
+    highestUnlockedStage: unlocked,
+    clearedStages: Array.from(new Set(progress.clearedStages))
+      .filter((n) => Number.isInteger(n) && n >= 1 && n <= TOTAL_STAGES)
+      .sort((a, b) => a - b),
     muted: Boolean(progress.muted),
     difficulty: normalizeDifficulty(progress.difficulty),
     theme: normalizeThemeId(progress.theme),
+    campaignV2: true,
   };
+
+  // Always mirror to localStorage / in-memory fallback for standalone/APK installs
+  writeLocalFallback(STORAGE_KEY, payload);
+
   try {
     const storage = window.pillowfort?.storage;
     if (storage) {
       await storage.set(STORAGE_KEY, payload);
-    } else {
-      writeLocalFallback(STORAGE_KEY, payload);
     }
   } catch {
-    writeLocalFallback(STORAGE_KEY, payload);
+    // Fallback already written above
   }
 }
 
