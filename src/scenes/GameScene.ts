@@ -1,0 +1,2023 @@
+import Phaser from 'phaser';
+import { STAGES } from '../data/stages';
+import {
+  BridgeDef,
+  DIFFICULTY_MODES,
+  DifficultyMode,
+  HazardDef,
+  PowerUpCode,
+  StageConfig,
+  ThemeId,
+  WEAPONS,
+  WeaponType,
+} from '../types';
+import { Player } from '../entities/Player';
+import { ProjectileManager, Targetable } from '../entities/ProjectileManager';
+import { EnemyManager } from '../entities/EnemyManager';
+import { BossManager } from '../entities/BossManager';
+import { soundManager } from '../audio/SoundManager';
+import { saveProgress, setTouchControls } from '../platform';
+import { sharedProgress } from './BootScene';
+import { retroController } from '../ui/RetroController';
+import { getThemedStagePalette, normalizeThemeId, VISUAL_THEMES } from '../data/themes';
+import { ensureThemeStageTextures } from '../graphics/PixelAtlas';
+import { ThemeModal } from '../ui/ThemeModal';
+import { gamepadManager } from '../input/GamepadManager';
+
+interface GameInitData {
+  stageId?: number;
+  difficulty?: DifficultyMode;
+  score?: number;
+  lives?: number;
+  weapon?: WeaponType;
+  shield?: boolean;
+}
+
+interface MovingPlatRuntime {
+  sprite: Phaser.Physics.Arcade.Image;
+  startX: number;
+  startY: number;
+  dx: number;
+  dy: number;
+  speed: number;
+  phase: number;
+}
+
+interface HazardRuntime {
+  def: HazardDef;
+  rect: Phaser.GameObjects.Rectangle;
+  active: boolean;
+  timer: number;
+}
+
+interface LandmineRuntime {
+  x: number;
+  y: number;
+  sprite: Phaser.GameObjects.Image;
+  led: Phaser.GameObjects.Image;
+  warningRing: Phaser.GameObjects.Arc;
+  state: 'hidden' | 'armed' | 'exploded';
+  fuse: number;
+  phaseOffset: number;
+}
+
+interface BridgeSegmentRuntime {
+  index: number;
+  baseX: number;
+  baseY: number;
+  w: number;
+  sprite: Phaser.Physics.Arcade.Image;
+  state: 'intact' | 'triggered' | 'collapsed';
+  fuse: number;
+}
+
+interface BridgeRuntime {
+  def: BridgeDef;
+  segments: BridgeSegmentRuntime[];
+}
+
+export class GameScene extends Phaser.Scene {
+  private stage!: StageConfig;
+  private stageId = 1;
+  private difficulty: DifficultyMode = 'normal';
+  private activeTheme: ThemeId = 'neon_cyber';
+  private score = 0;
+  private nextExtraLifeScore = 1000;
+  private lives = 10;
+  private initWeapon: WeaponType = 'pulse';
+  private initShield = false;
+
+  private player!: Player;
+  private projectiles!: ProjectileManager;
+  private enemies!: EnemyManager;
+  private boss!: BossManager;
+
+  private farBg!: Phaser.GameObjects.TileSprite;
+  private skyGlow!: Phaser.GameObjects.Rectangle;
+  private skyOrbPrimary!: Phaser.GameObjects.Arc;
+  private skyOrbSecondary!: Phaser.GameObjects.Arc;
+  private themeMidBg!: Phaser.GameObjects.TileSprite;
+  private bgDimmer!: Phaser.GameObjects.Rectangle;
+  private solidPlatforms!: Phaser.Physics.Arcade.StaticGroup;
+  private oneWayPlatforms!: Phaser.Physics.Arcade.Group;
+  private bridgePlatforms!: Phaser.Physics.Arcade.Group;
+  private groundFillRects: Phaser.GameObjects.Rectangle[] = [];
+  private themeSceneryObjects: Phaser.GameObjects.GameObject[] = [];
+  private movingPlatforms: MovingPlatRuntime[] = [];
+  private hazards: HazardRuntime[] = [];
+  private landmines: LandmineRuntime[] = [];
+  private bridges: BridgeRuntime[] = [];
+  private bridgeSegLookup = new Map<Phaser.Physics.Arcade.Image, { bridge: BridgeRuntime; seg: BridgeSegmentRuntime }>();
+  private ambientParticles: Array<{ rect: Phaser.GameObjects.Rectangle; vx: number; vy: number }> = [];
+  private searchlights: Array<{ shape: Phaser.GameObjects.Triangle; baseRot: number; speed: number; amp: number }> = [];
+  private swayingVines: Array<{ rect: Phaser.GameObjects.Rectangle; baseAngle: number; speed: number }> = [];
+  private pulsingProps: Array<{ obj: Phaser.GameObjects.Rectangle; baseAlpha: number; speed: number; offset: number }> = [];
+
+  private ambushTriggered = false;
+  private bossTriggered = false;
+  private stageCleared = false;
+  private isPaused = false;
+  private isGameOver = false;
+  private isVictory = false;
+  private camLockedLeft = 0;
+  private camLockedRight = 0;
+  private windTimer = 0;
+  private windActive = false;
+  private standingMovingPlat: MovingPlatRuntime | null = null;
+
+  // HUD & overlays
+  private hudRoot!: Phaser.GameObjects.Container;
+  private scoreText!: Phaser.GameObjects.Text;
+  private stageText!: Phaser.GameObjects.Text;
+  private lifeIcon!: Phaser.GameObjects.Image;
+  private livesCountText!: Phaser.GameObjects.Text;
+  private modeBadge!: Phaser.GameObjects.Text;
+  private shieldBadge!: Phaser.GameObjects.Text;
+  private weaponBadgeBg!: Phaser.GameObjects.Rectangle;
+  private weaponBadgeText!: Phaser.GameObjects.Text;
+  private muteBtnText!: Phaser.GameObjects.Text;
+  private padBtnText!: Phaser.GameObjects.Text;
+  private bossBarGroup!: Phaser.GameObjects.Container;
+  private bossNameText!: Phaser.GameObjects.Text;
+  private bossBarFill!: Phaser.GameObjects.Rectangle;
+  private bossBarWidth = 280;
+  private bannerText!: Phaser.GameObjects.Text;
+  private windNoticeText!: Phaser.GameObjects.Text;
+  private directHudItems: Phaser.GameObjects.GameObject[] = [];
+  private modalItems: Phaser.GameObjects.GameObject[] = [];
+  private modalMode: 'pause' | 'gameover' | 'victory' | null = null;
+  private themeModal: ThemeModal | null = null;
+
+  private camZoom = 1;
+  private hudVx0 = 0;
+  private hudVy0 = 0;
+  private livesTweenActive = false;
+  private lifeIconBaseScale = 0.76;
+  private resizeHandler?: () => void;
+
+  constructor() {
+    super('GameScene');
+  }
+
+  public init(data: GameInitData): void {
+    this.stageId = Phaser.Math.Clamp(data?.stageId ?? 1, 1, STAGES.length);
+    this.stage = STAGES[this.stageId - 1];
+    this.difficulty = data?.difficulty ?? sharedProgress.difficulty ?? 'normal';
+    this.activeTheme = normalizeThemeId(sharedProgress.theme);
+    this.score = data?.score ?? 0;
+    this.lives = data?.lives ?? DIFFICULTY_MODES[this.difficulty].lives;
+    this.nextExtraLifeScore = Math.floor(this.score / 1000 + 1) * 1000;
+    this.initWeapon = data?.weapon ?? 'pulse';
+    this.initShield = data?.shield ?? false;
+
+    this.ambushTriggered = false;
+    this.bossTriggered = false;
+    this.stageCleared = false;
+    this.isPaused = false;
+    this.isGameOver = false;
+    this.isVictory = false;
+    this.camLockedLeft = 0;
+    this.camLockedRight = 0;
+    this.groundFillRects = [];
+    this.themeSceneryObjects = [];
+    this.movingPlatforms = [];
+    this.hazards = [];
+    this.landmines = [];
+    this.bridges = [];
+    this.bridgeSegLookup.clear();
+    this.ambientParticles = [];
+    this.searchlights = [];
+    this.swayingVines = [];
+    this.pulsingProps = [];
+    this.directHudItems = [];
+    this.modalItems = [];
+    this.modalMode = null;
+    this.themeModal = null;
+    this.windTimer = 0;
+    this.windActive = false;
+    this.standingMovingPlat = null;
+    this.livesTweenActive = false;
+  }
+
+  public create(): void {
+    setTouchControls(true);
+    soundManager.unlock();
+    soundManager.playBgm('stage');
+    ensureThemeStageTextures(this, this.activeTheme);
+    const theme = VISUAL_THEMES[this.activeTheme];
+
+    this.physics.world.isPaused = false;
+    this.physics.world.setBounds(0, -160, this.stage.length, 680);
+
+    // Rich illustrated seamless horizontal stage background + theme sky + theme parallax + contrast dimmer
+    this.farBg = this.add
+      .tileSprite(0, 0, 2048, 1024, `bg_stage_${this.stageId}`)
+      .setOrigin(0, 0)
+      .setDepth(0)
+      .setScrollFactor(0)
+      .setTint(theme.bgTint);
+    this.skyGlow = this.add
+      .rectangle(0, 0, 2048, 360, theme.skyGlowColor, 0.14)
+      .setOrigin(0, 0)
+      .setDepth(1)
+      .setScrollFactor(0);
+    this.skyOrbPrimary = this.add
+      .circle(500, 120, 42, theme.skyOrbColor, 0.42)
+      .setDepth(1)
+      .setScrollFactor(0);
+    this.skyOrbSecondary = this.add
+      .circle(420, 148, 20, theme.accent, 0.32)
+      .setDepth(1)
+      .setScrollFactor(0);
+    this.themeMidBg = this.add
+      .tileSprite(0, 0, 2048, 1024, theme.parallaxKey)
+      .setOrigin(0, 0)
+      .setDepth(2)
+      .setScrollFactor(0);
+    this.bgDimmer = this.add
+      .rectangle(0, 0, 2048, 1024, theme.atmosColor, theme.atmosAlpha)
+      .setOrigin(0, 0)
+      .setDepth(3)
+      .setScrollFactor(0);
+    this.syncSkyOrbs();
+
+    // Build stage geometry & distinct atmospheric props
+    this.solidPlatforms = this.physics.add.staticGroup();
+    this.oneWayPlatforms = this.physics.add.group({ allowGravity: false, immovable: true });
+    this.bridgePlatforms = this.physics.add.group({ allowGravity: false, immovable: true });
+
+    this.buildStageGeometry();
+    this.buildStageEnvironment();
+    this.buildThemeScenery();
+    this.buildAmbientParticles();
+
+    // Entities
+    this.projectiles = new ProjectileManager(this, this.activeTheme);
+    this.player = new Player(this, 100, 396, this.projectiles, this.activeTheme);
+    this.player.weapon = this.initWeapon;
+    this.player.hasShield = this.initShield;
+    this.player.grantInvuln(1500);
+
+    this.enemies = new EnemyManager(this, this.projectiles);
+    this.enemies.loadStageSpawns(this.stage.enemies, this.stage.supplyPods ?? []);
+
+    this.boss = new BossManager(this, this.projectiles);
+
+    // Collisions
+    this.physics.add.collider(this.player.sprite, this.solidPlatforms);
+    this.physics.add.collider(this.enemies.enemies, this.solidPlatforms);
+    this.physics.add.collider(this.enemies.powerups, this.solidPlatforms);
+
+    this.physics.add.collider(
+      this.player.sprite,
+      this.bridgePlatforms,
+      (_playerObj, segObj) => {
+        const entry = this.bridgeSegLookup.get(segObj as Phaser.Physics.Arcade.Image);
+        if (!entry) return;
+        const pBody = this.player.sprite.body as Phaser.Physics.Arcade.Body;
+        const sBody = entry.seg.sprite.body as Phaser.Physics.Arcade.Body;
+        if (this.player.isControllable() && pBody.velocity.y >= 0 && pBody.bottom <= sBody.top + 14) {
+          this.player.standingOnBridge = true;
+          this.triggerBridgeSegment(entry.bridge, entry.seg);
+        }
+      },
+      (_playerObj, segObj) => {
+        const entry = this.bridgeSegLookup.get(segObj as Phaser.Physics.Arcade.Image);
+        return Boolean(entry && entry.seg.state !== 'collapsed');
+      },
+    );
+    this.physics.add.collider(this.enemies.enemies, this.bridgePlatforms);
+    this.physics.add.collider(this.enemies.powerups, this.bridgePlatforms);
+
+    this.physics.add.collider(
+      this.player.sprite,
+      this.oneWayPlatforms,
+      (_playerObj, platObj) => {
+        this.player.standingOnOneWay = true;
+        const mp = this.movingPlatforms.find((m) => m.sprite === platObj);
+        if (mp) {
+          this.standingMovingPlat = mp;
+        }
+      },
+      (playerObj, platObj) => {
+        if (this.time.now < this.player.dropThroughUntil) return false;
+        const pBody = (playerObj as Phaser.Physics.Arcade.Sprite).body as Phaser.Physics.Arcade.Body;
+        const platBody = (platObj as Phaser.Physics.Arcade.Image).body as Phaser.Physics.Arcade.Body;
+        return pBody.velocity.y >= 0 && pBody.prev.y + pBody.height <= platBody.y + 12;
+      },
+    );
+    this.physics.add.collider(
+      this.enemies.enemies,
+      this.oneWayPlatforms,
+      undefined,
+      (enemyObj, platObj) => {
+        const eBody = (enemyObj as Phaser.Physics.Arcade.Sprite).body as Phaser.Physics.Arcade.Body;
+        const platBody = (platObj as Phaser.Physics.Arcade.Image).body as Phaser.Physics.Arcade.Body;
+        return eBody.velocity.y >= 0 && eBody.prev.y + eBody.height <= platBody.y + 12;
+      },
+    );
+    this.physics.add.collider(this.enemies.powerups, this.oneWayPlatforms);
+
+    // Combat overlaps
+    this.physics.add.overlap(this.projectiles.playerBullets, this.enemies.enemies, (bulletObj, enemyObj) =>
+      this.onBulletHitEnemy(bulletObj as Phaser.Physics.Arcade.Sprite, enemyObj as Phaser.Physics.Arcade.Sprite),
+    );
+    this.physics.add.overlap(this.projectiles.playerBullets, this.enemies.supplyPods, (bulletObj, podObj) => {
+      const b = bulletObj as Phaser.Physics.Arcade.Sprite;
+      if (!b.getData('piercing')) b.destroy();
+      const pod = podObj as Phaser.Physics.Arcade.Sprite;
+      const px = pod.x;
+      const py = pod.y;
+      this.enemies.destroySupplyPod(pod);
+      this.addScore(100);
+      this.spawnFloatingText(px, py - 18, '+100', '#fef08a');
+    });
+    this.physics.add.overlap(this.projectiles.playerBullets, this.boss.hitGroup, (bulletObj, partObj) =>
+      this.onBulletHitBoss(bulletObj as Phaser.Physics.Arcade.Sprite, partObj as Phaser.Physics.Arcade.Sprite),
+    );
+
+    this.physics.add.overlap(this.player.sprite, this.enemies.powerups, (_p, puObj) =>
+      this.onCollectPowerUp(puObj as Phaser.Physics.Arcade.Sprite),
+    );
+    this.physics.add.overlap(this.player.sprite, this.projectiles.enemyBullets, (_p, bObj) => {
+      const b = bObj as Phaser.Physics.Arcade.Sprite;
+      if (this.player.isInvulnerable() || this.stageCleared || this.isGameOver) return;
+      b.destroy();
+      this.damagePlayer();
+    });
+    this.physics.add.overlap(this.player.sprite, this.enemies.enemies, () => {
+      if (this.player.isInvulnerable() || this.stageCleared || this.isGameOver) return;
+      this.damagePlayer();
+    });
+    this.physics.add.overlap(this.player.sprite, this.boss.hitGroup, () => {
+      if (
+        this.player.isInvulnerable() ||
+        this.stageCleared ||
+        this.isGameOver ||
+        !this.boss.active ||
+        this.boss.defeated
+      )
+        return;
+      this.damagePlayer();
+    });
+
+    // Camera & HUD
+    this.hudRoot = this.add.container(0, 0).setDepth(50);
+    this.updateCameraZoomAndLayout();
+    this.showBanner(`STAGE ${this.stage.id}: ${this.stage.name}`, this.stage.subtitle, this.stage.palette.accentHex, 2400);
+
+    const escKey = this.input.keyboard?.addKey(Phaser.Input.Keyboard.KeyCodes.ESC);
+    escKey?.on('down', () => {
+      if (!this.isGameOver && !this.isVictory && !this.stageCleared) {
+        this.setPaused(!this.isPaused);
+      }
+    });
+    const pKey = this.input.keyboard?.addKey(Phaser.Input.Keyboard.KeyCodes.P);
+    pKey?.on('down', () => {
+      if (!this.isGameOver && !this.isVictory && !this.stageCleared) {
+        this.setPaused(!this.isPaused);
+      }
+    });
+    const mKey = this.input.keyboard?.addKey(Phaser.Input.Keyboard.KeyCodes.M);
+    mKey?.on('down', () => this.toggleMute());
+
+    this.resizeHandler = () => this.updateCameraZoomAndLayout();
+    this.scale.on('resize', this.resizeHandler);
+    this.events.once('shutdown', () => {
+      if (this.resizeHandler) this.scale.off('resize', this.resizeHandler);
+      this.player?.destroy();
+      if (this.themeModal) {
+        this.themeModal.destroy();
+        this.themeModal = null;
+      }
+      setTouchControls(false);
+    });
+
+    this.syncWindowState();
+  }
+
+  private buildStageGeometry(): void {
+    const suffix = this.activeTheme === 'neon_cyber' ? '' : `_${this.activeTheme}`;
+    const groundKey = `tile_ground_${this.stageId}${suffix}`;
+    const platKey = `tile_plat_${this.stageId}${suffix}`;
+    const hazKey = `tile_hazard_${this.stageId}${suffix}`;
+    const bridgeKey = `bridge_seg_${this.stageId}${suffix}`;
+    const tp = getThemedStagePalette(this.stage, this.activeTheme);
+
+    // Ground segments (32x32 tiles + deep structural base below)
+    this.stage.groundSegments.forEach((seg, segIdx) => {
+      const tiles = Math.ceil(seg.w / 32);
+      for (let i = 0; i < tiles; i++) {
+        const tx = seg.x + i * 32 + 16;
+        const topTile = this.solidPlatforms.create(tx, seg.y + 16, groundKey) as Phaser.Physics.Arcade.Image;
+        topTile.setDepth(8).refreshBody();
+        const fillRect = this.add.rectangle(tx, seg.y + 132, 32, 200, tp.groundFill).setDepth(7);
+        this.groundFillRects.push(fillRect);
+      }
+
+      // Stage 6 Orbital Shipyard: Armored carrier bogies & glowing thruster couplings
+      if (this.stage.motif === 'skytrain') {
+        const carCenter = seg.x + seg.w * 0.5;
+        this.add.rectangle(carCenter, seg.y + 38, seg.w - 16, 12, 0x1e1b4b).setDepth(8);
+        this.add.rectangle(carCenter, seg.y + 44, seg.w + 48, 4, 0xf59e0b, 0.45).setDepth(6);
+        for (let wx = seg.x + 48; wx < seg.x + seg.w - 32; wx += 140) {
+          this.add.circle(wx, seg.y + 42, 11, 0x475569).setStrokeStyle(2, 0xfbbf24).setDepth(9);
+          this.add.circle(wx + 32, seg.y + 42, 11, 0x475569).setStrokeStyle(2, 0xfbbf24).setDepth(9);
+        }
+        if (segIdx > 0) {
+          this.add.rectangle(seg.x - 10, seg.y + 24, 24, 10, 0xf97316, 0.85).setDepth(8);
+        }
+      }
+    });
+
+    // Exploding / Collapsing Bridges
+    (this.stage.bridges ?? []).forEach((bDef) => {
+      const segW = bDef.segmentWidth ?? 64;
+      const runtime: BridgeRuntime = { def: bDef, segments: [] };
+      const totalW = bDef.segments * segW;
+
+      // End anchor pylons so bridge boundaries are visually readable
+      this.add.rectangle(bDef.x + 2, bDef.y + 6, 8, 22, 0x64748b).setStrokeStyle(1, 0xf59e0b).setDepth(10);
+      this.add.rectangle(bDef.x + totalW - 2, bDef.y + 6, 8, 22, 0x64748b).setStrokeStyle(1, 0xf59e0b).setDepth(10);
+
+      for (let i = 0; i < bDef.segments; i++) {
+        const sx = bDef.x + i * segW + segW * 0.5;
+        const sy = bDef.y + 8;
+        const segSprite = this.bridgePlatforms.create(sx, sy, bridgeKey) as Phaser.Physics.Arcade.Image;
+        segSprite.setDisplaySize(segW, 16).setDepth(9);
+        const body = segSprite.body as Phaser.Physics.Arcade.Body;
+        body.setAllowGravity(false);
+        body.setImmovable(true);
+        body.setSize(segW, 16, true);
+
+        const segRt: BridgeSegmentRuntime = {
+          index: i,
+          baseX: sx,
+          baseY: sy,
+          w: segW,
+          sprite: segSprite,
+          state: 'intact',
+          fuse: 0,
+        };
+        runtime.segments.push(segRt);
+        this.bridgeSegLookup.set(segSprite, { bridge: runtime, seg: segRt });
+      }
+      this.bridges.push(runtime);
+    });
+
+    // Hidden Landmines embedded in ground
+    (this.stage.landmines ?? []).forEach((lm, idx) => {
+      const mound = this.add.image(lm.x, lm.y, 'landmine_hidden').setOrigin(0.5, 1).setDepth(9);
+      const led = this.add.image(lm.x, lm.y - 6, 'landmine_led').setDepth(10).setScale(0.75).setAlpha(0.14);
+      const warningRing = this.add
+        .circle(lm.x, lm.y - 4, 24, 0xef4444, 0.16)
+        .setStrokeStyle(2, 0xfef08a, 0.9)
+        .setDepth(11)
+        .setVisible(false);
+      this.landmines.push({
+        x: lm.x,
+        y: lm.y,
+        sprite: mound,
+        led,
+        warningRing,
+        state: 'hidden',
+        fuse: 0,
+        phaseOffset: idx * 340,
+      });
+    });
+
+    // Platforms (stage + arena)
+    [...this.stage.platforms, ...this.stage.arenaPlatforms].forEach((p) => {
+      const tiles = Math.max(2, Math.round(p.w / 32));
+      if (p.moving) {
+        const centerX = p.x + (tiles * 32) / 2;
+        const plat = this.oneWayPlatforms.create(centerX, p.y + 8, platKey) as Phaser.Physics.Arcade.Image;
+        plat.setDisplaySize(tiles * 32, 16).setDepth(9);
+        const body = plat.body as Phaser.Physics.Arcade.Body;
+        body.setAllowGravity(false);
+        body.setImmovable(true);
+        body.setSize(tiles * 32, 16, true);
+        this.movingPlatforms.push({
+          sprite: plat,
+          startX: centerX,
+          startY: p.y + 8,
+          dx: p.moving.dx,
+          dy: p.moving.dy,
+          speed: p.moving.speed,
+          phase: 0,
+        });
+      } else {
+        for (let i = 0; i < tiles; i++) {
+          const tx = p.x + i * 32 + 16;
+          const plat = this.oneWayPlatforms.create(tx, p.y + 8, platKey) as Phaser.Physics.Arcade.Image;
+          plat.setDepth(9);
+          const body = plat.body as Phaser.Physics.Arcade.Body;
+          body.setAllowGravity(false);
+          body.setImmovable(true);
+        }
+      }
+
+      // Stage-specific platform underside accents
+      if (this.stage.motif === 'cryo') {
+        for (let ix = p.x + 16; ix < p.x + p.w - 8; ix += 36) {
+          this.add.triangle(ix, p.y + 16, 0, 0, 10, 0, 5, 14, 0xbae6fd, 0.8).setOrigin(0.5, 0).setDepth(8);
+        }
+      } else if (this.stage.motif === 'elevator') {
+        this.add.rectangle(p.x + p.w / 2, p.y + 18, p.w - 16, 3, tp.accent, 0.55).setDepth(8);
+      } else if (this.stage.motif === 'towers' || this.stage.motif === 'quantum') {
+        this.add.rectangle(p.x + p.w / 2, p.y + 18, p.w - 12, 3, tp.platformColor, 0.55).setDepth(8);
+      } else if (this.stage.motif === 'skytrain') {
+        this.add.rectangle(p.x + p.w / 2, p.y + 16, p.w - 6, 4, 0x1e1b4b).setDepth(8);
+      }
+    });
+
+    // Hazards (acid, magma, steam vents, laser gates)
+    this.stage.hazards.forEach((h) => {
+      if (h.kind === 'acid' || h.kind === 'magma') {
+        const count = Math.ceil(h.w / 32);
+        for (let i = 0; i < count; i++) {
+          this.add.image(h.x + i * 32 + 16, h.y + 16, hazKey).setDepth(6);
+        }
+        const rect = this.add
+          .rectangle(h.x + h.w / 2, h.y + h.h / 2, h.w, h.h, tp.hazardColor, 0.25)
+          .setDepth(6);
+        this.hazards.push({ def: h, rect, active: true, timer: 0 });
+      } else if (h.kind === 'steam') {
+        this.add.rectangle(h.x + h.w / 2, h.y + h.h - 4, 26, 10, 0x64748b).setDepth(9);
+        const rect = this.add
+          .rectangle(h.x + h.w / 2, h.y + h.h / 2, h.w - 10, h.h, 0xfef08a, 0.15)
+          .setDepth(12);
+        this.hazards.push({ def: h, rect, active: false, timer: Math.random() * 1.2 });
+      } else if (h.kind === 'laser_gate') {
+        this.add.rectangle(h.x + h.w / 2, h.y - 4, 24, 8, 0x475569).setDepth(10);
+        this.add.rectangle(h.x + h.w / 2, h.y + h.h - 2, 24, 8, 0x475569).setDepth(10);
+        const rect = this.add
+          .rectangle(h.x + h.w / 2, h.y + h.h / 2, 10, h.h - 6, tp.hazardColor, 0.25)
+          .setDepth(12);
+        this.hazards.push({ def: h, rect, active: false, timer: Math.random() * 1.0 });
+      }
+    });
+  }
+
+  private triggerBridgeSegment(bridge: BridgeRuntime, seg: BridgeSegmentRuntime): void {
+    if (seg.state !== 'intact') return;
+    seg.state = 'triggered';
+    seg.fuse = 0.22;
+    soundManager.bridgeCrackle();
+
+    // Cascade any untouched segments behind the hero so the bridge collapses sequentially behind them
+    for (let j = 0; j < seg.index; j++) {
+      const prev = bridge.segments[j];
+      if (prev.state === 'intact') {
+        prev.state = 'triggered';
+        prev.fuse = 0.08 + j * 0.06;
+      }
+    }
+  }
+
+  private resetBridges(): void {
+    this.bridges.forEach((bridge) => {
+      bridge.segments.forEach((seg) => {
+        seg.state = 'intact';
+        seg.fuse = 0;
+        seg.sprite.setPosition(seg.baseX, seg.baseY).setVisible(true).setAlpha(1);
+        seg.sprite.clearTint().setTintMode(Phaser.TintModes.MULTIPLY);
+        const body = seg.sprite.body as Phaser.Physics.Arcade.Body;
+        body.enable = true;
+        body.updateFromGameObject();
+      });
+    });
+  }
+
+  private updateBridges(dt: number): void {
+    this.bridges.forEach((bridge) => {
+      bridge.segments.forEach((seg) => {
+        if (seg.state !== 'triggered') return;
+        seg.fuse -= dt;
+        const flicker = Math.floor(this.time.now / 45) % 2 === 0;
+        seg.sprite.x = seg.baseX + (Math.random() - 0.5) * 4;
+        seg.sprite.setTint(flicker ? 0xf97316 : 0xef4444).setTintMode(Phaser.TintModes.FILL);
+
+        if (seg.fuse <= 0) {
+          seg.state = 'collapsed';
+          seg.sprite.setVisible(false);
+          (seg.sprite.body as Phaser.Physics.Arcade.Body).enable = false;
+
+          this.enemies.spawnExplosion(seg.baseX, seg.baseY, 12, 0xf97316);
+          for (let d = 0; d < 4; d++) {
+            const chunk = this.add
+              .rectangle(seg.baseX + (d - 1.5) * 12, seg.baseY, 8, 6, d % 2 === 0 ? 0x475569 : 0xf59e0b)
+              .setDepth(14);
+            this.tweens.add({
+              targets: chunk,
+              x: chunk.x + (Math.random() - 0.5) * 34,
+              y: seg.baseY + 54 + Math.random() * 24,
+              angle: (Math.random() - 0.5) * 160,
+              alpha: 0,
+              duration: 340,
+              onComplete: () => chunk.destroy(),
+            });
+          }
+          soundManager.explosion(false);
+          const cam = this.cameras.main;
+          if (!cam.shakeEffect.isRunning || cam.shakeEffect.intensity.x <= 0.006) {
+            cam.shake(95, 0.006);
+          }
+        }
+      });
+    });
+  }
+
+  private updateLandmines(dt: number): void {
+    const now = this.time.now;
+    const px = this.player.sprite.x;
+    const py = this.player.sprite.y;
+    const pBody = this.player.sprite.body as Phaser.Physics.Arcade.Body;
+    const grounded = pBody.blocked.down || pBody.touching.down;
+
+    this.landmines.forEach((lm) => {
+      if (lm.state === 'exploded') return;
+
+      if (lm.state === 'hidden') {
+        const blinkPhase = (now + lm.phaseOffset) % 1350;
+        if (blinkPhase < 170) {
+          lm.led.setAlpha(0.92).setScale(0.95);
+        } else {
+          lm.led.setAlpha(0.12).setScale(0.68);
+        }
+
+        if (
+          !this.stageCleared &&
+          !this.isGameOver &&
+          this.player.isControllable() &&
+          !this.player.isInvulnerable() &&
+          grounded &&
+          Math.abs(px - lm.x) <= 22 &&
+          Math.abs(py - lm.y) <= 18
+        ) {
+          lm.state = 'armed';
+          lm.fuse = 0.19;
+          lm.warningRing.setVisible(true);
+          soundManager.landmineBeep();
+        }
+      } else if (lm.state === 'armed') {
+        lm.fuse -= dt;
+        const flash = Math.floor(now / 45) % 2 === 0;
+        lm.led.setAlpha(1).setScale(flash ? 1.45 : 0.9);
+        lm.warningRing.setVisible(true).setAlpha(flash ? 0.9 : 0.35);
+
+        if (lm.fuse <= 0) {
+          lm.state = 'exploded';
+          lm.sprite.setVisible(false);
+          lm.led.setVisible(false);
+          lm.warningRing.setVisible(false);
+
+          // Scorch crater decal
+          this.add.ellipse(lm.x, lm.y + 1, 28, 7, 0x090d16, 0.85).setDepth(9);
+          this.enemies.spawnExplosion(lm.x, lm.y - 12, 20, 0xef4444);
+          this.spawnLandmineShockwave(lm.x, lm.y - 8);
+          soundManager.explosion(true);
+          this.cameras.main.shake(130, 0.005);
+
+          if (
+            this.player.canTakeDamage() &&
+            !this.stageCleared &&
+            !this.isGameOver &&
+            Math.abs(px - lm.x) <= 42 &&
+            Math.abs(py - lm.y) <= 46
+          ) {
+            this.damagePlayer();
+          }
+        }
+      }
+    });
+  }
+
+  private spawnLandmineShockwave(x: number, y: number): void {
+    const wave = this.add.circle(x, y, 10, 0xf97316, 0.35).setStrokeStyle(3, 0xfef08a, 0.95).setDepth(25);
+    this.tweens.add({
+      targets: wave,
+      scale: 3.6,
+      alpha: 0,
+      duration: 240,
+      onComplete: () => wave.destroy(),
+    });
+  }
+
+  private getStageParticleColor(motif: StageConfig['motif']): number {
+    const colorMap: Record<StageConfig['motif'], number> = {
+      elevator: 0x22d3ee,
+      foundry: 0xfb923c,
+      cryo: 0xe0f2fe,
+      towers: 0x38bdf8,
+      storm: 0x38bdf8,
+      skytrain: 0xfef3c7,
+      quantum: 0xc084fc,
+      citadel: 0xef4444,
+    };
+    return colorMap[motif];
+  }
+
+  private syncSkyOrbs(): void {
+    const theme = VISUAL_THEMES[this.activeTheme];
+    this.skyGlow?.setFillStyle(theme.skyGlowColor, this.activeTheme === 'neon_cyber' ? 0.08 : 0.18);
+    if (this.activeTheme === 'solaris_desert') {
+      this.skyOrbPrimary?.setVisible(true).setFillStyle(0xfef08a, 0.54).setRadius(42);
+      this.skyOrbSecondary?.setVisible(true).setFillStyle(0xf97316, 0.36).setRadius(20);
+    } else if (this.activeTheme === 'cryo_void') {
+      this.skyOrbPrimary?.setVisible(true).setFillStyle(0x67e8f9, 0.24).setRadius(64);
+      this.skyOrbSecondary?.setVisible(true).setFillStyle(0xa5f3fc, 0.2).setRadius(34);
+    } else if (this.activeTheme === 'crimson_foundry') {
+      this.skyOrbPrimary?.setVisible(true).setFillStyle(0xef4444, 0.26).setRadius(56);
+      this.skyOrbSecondary?.setVisible(false);
+    } else {
+      this.skyOrbPrimary?.setVisible(false);
+      this.skyOrbSecondary?.setVisible(false);
+    }
+  }
+
+  private buildThemeScenery(): void {
+    this.themeSceneryObjects.forEach((o) => {
+      if (o && typeof (o as { destroy?: () => void }).destroy === 'function') {
+        o.destroy();
+      }
+    });
+    this.themeSceneryObjects = [];
+
+    const theme = VISUAL_THEMES[this.activeTheme];
+
+    if (this.activeTheme === 'solaris_desert') {
+      // Solar relay towers & drifted amber sand mounds along ground segments
+      this.stage.groundSegments.forEach((seg) => {
+        for (let x = seg.x + 80; x < seg.x + seg.w - 60; x += 260) {
+          const mound = this.add.ellipse(x, seg.y + 1, 68, 12, 0xd97706, 0.48).setDepth(8);
+          const mast = this.add.rectangle(x + 28, seg.y - 26, 4, 52, 0x92400e, 0.72).setDepth(5);
+          const dish = this.add.circle(x + 28, seg.y - 54, 7, 0xfbbf24, 0.78).setDepth(5);
+          this.themeSceneryObjects.push(mound, mast, dish);
+        }
+      });
+    } else if (this.activeTheme === 'cryo_void') {
+      // Glacial frost spires along ground ledges & crystal icicles under platforms
+      this.stage.groundSegments.forEach((seg) => {
+        for (let x = seg.x + 64; x < seg.x + seg.w - 48; x += 240) {
+          const spire = this.add
+            .triangle(x, seg.y, 0, 0, 12, -34, 24, 0, 0x7dd3fc, 0.52)
+            .setOrigin(0.5, 1)
+            .setDepth(5);
+          const frost = this.add.ellipse(x + 36, seg.y + 1, 56, 8, 0xe0f2fe, 0.55).setDepth(8);
+          this.themeSceneryObjects.push(spire, frost);
+        }
+      });
+      this.stage.platforms.forEach((p) => {
+        for (let ix = p.x + 20; ix < p.x + p.w - 12; ix += 44) {
+          const icicle = this.add
+            .triangle(ix, p.y + 16, 0, 0, 10, 0, 5, 14, 0xbae6fd, 0.78)
+            .setOrigin(0.5, 0)
+            .setDepth(8);
+          this.themeSceneryObjects.push(icicle);
+        }
+      });
+    } else if (this.activeTheme === 'crimson_foundry') {
+      // Blast-furnace heat vents & red-alert strobe pylons
+      this.stage.groundSegments.forEach((seg) => {
+        for (let x = seg.x + 96; x < seg.x + seg.w - 64; x += 260) {
+          const stack = this.add.rectangle(x, seg.y - 30, 12, 60, 0x27272a, 0.75).setDepth(5);
+          const vent = this.add.rectangle(x, seg.y - 48, 16, 6, 0xf97316, 0.85).setDepth(5);
+          const glow = this.add.rectangle(x + 48, seg.y + 2, 34, 6, 0xef4444, 0.72).setDepth(8);
+          this.themeSceneryObjects.push(stack, vent, glow);
+        }
+      });
+    } else {
+      // Neon Cyber holographic data pylons along sector ground
+      this.stage.groundSegments.forEach((seg) => {
+        for (let x = seg.x + 110; x < seg.x + seg.w - 70; x += 300) {
+          const pylon = this.add.rectangle(x, seg.y - 28, 6, 56, 0x0f172a, 0.78).setStrokeStyle(1, theme.accent).setDepth(5);
+          const holo = this.add.rectangle(x, seg.y - 46, 18, 8, theme.secondary, 0.55).setDepth(5);
+          this.themeSceneryObjects.push(pylon, holo);
+        }
+      });
+    }
+  }
+
+  private buildStageEnvironment(): void {
+    const motif = this.stage.motif;
+
+    if (motif === 'elevator') {
+      for (let x = 160; x < this.stage.length; x += 280) {
+        this.add.rectangle(x, 120, 4, 340, 0x334155, 0.6).setDepth(3);
+        const beacon = this.add.rectangle(x, 110 + (x % 90), 8, 12, 0x22d3ee, 0.7).setDepth(4);
+        this.pulsingProps.push({ obj: beacon, baseAlpha: 0.65, speed: 2.2, offset: x * 0.01 });
+      }
+    } else if (motif === 'towers') {
+      for (let x = 220; x < this.stage.length; x += 420) {
+        const col = x % 840 === 220 ? 0x38bdf8 : 0xe879f9;
+        const beam = this.add
+          .triangle(x, 420, 0, 0, -48, -460, 48, -460, col, 0.14)
+          .setOrigin(0.5, 1)
+          .setDepth(3);
+        this.searchlights.push({ shape: beam, baseRot: (x % 3 - 1) * 0.2, speed: 0.85, amp: 0.32 });
+      }
+    } else if (motif === 'storm') {
+      for (let x = 190; x < this.stage.length; x += 320) {
+        this.add.rectangle(x, 40, 6, 120, 0x1e293b, 0.85).setDepth(3);
+        const arc = this.add.rectangle(x, 102, 14, 14, 0x38bdf8, 0.72).setDepth(4);
+        this.pulsingProps.push({ obj: arc, baseAlpha: 0.6, speed: 3.4, offset: x * 0.02 });
+      }
+    } else if (motif === 'quantum') {
+      for (let x = 200; x < this.stage.length; x += 300) {
+        const conduit = this.add.rectangle(x, 180, 6, 360, 0xa855f7, 0.22).setDepth(3);
+        this.pulsingProps.push({ obj: conduit, baseAlpha: 0.25, speed: 2.0, offset: x * 0.015 });
+      }
+    }
+  }
+
+  private buildAmbientParticles(): void {
+    this.ambientParticles.forEach((ap) => ap.rect.destroy());
+    this.ambientParticles = [];
+
+    const motif = this.stage.motif;
+    const theme = VISUAL_THEMES[this.activeTheme];
+    const kind = theme.weatherKind;
+    const count = kind === 'sandstorm' || kind === 'blizzard' || motif === 'skytrain' ? 28 : 22;
+    const baseColor = this.getStageParticleColor(motif);
+    const color = this.activeTheme === 'neon_cyber' ? baseColor : theme.particleColor;
+
+    for (let i = 0; i < count; i++) {
+      const w = kind === 'sandstorm' || motif === 'skytrain' ? 18 + (i % 3) * 10 : kind === 'blizzard' ? 4 : 3;
+      const h = kind === 'sandstorm' || motif === 'skytrain' ? 2 : kind === 'blizzard' ? 4 : 3;
+      const rect = this.add
+        .rectangle(Math.random() * 1100, Math.random() * 480, w, h, color, kind === 'sandstorm' || motif === 'skytrain' ? 0.42 : 0.62)
+        .setDepth(4)
+        .setScrollFactor(0);
+      let vx = (Math.random() - 0.5) * 22;
+      let vy = 0;
+      if (kind === 'sandstorm') {
+        vx = -230 - Math.random() * 120;
+        vy = 10 + Math.random() * 14;
+      } else if (kind === 'blizzard') {
+        vx = -65 - Math.random() * 45;
+        vy = 54 + Math.random() * 42;
+      } else if (kind === 'embers') {
+        vx = (Math.random() - 0.5) * 32;
+        vy = -48 - Math.random() * 36;
+      } else {
+        vx =
+          motif === 'skytrain'
+            ? -240 - Math.random() * 140
+            : motif === 'cryo' || motif === 'storm'
+              ? -35 - Math.random() * 25
+              : (Math.random() - 0.5) * 22;
+        vy =
+          motif === 'foundry' || motif === 'quantum'
+            ? -38 - Math.random() * 32
+            : motif === 'cryo'
+              ? 44 + Math.random() * 35
+              : motif === 'elevator'
+                ? -20 - Math.random() * 20
+                : 0;
+      }
+      this.ambientParticles.push({ rect, vx, vy });
+    }
+  }
+
+  public update(_time: number, delta: number): void {
+    gamepadManager.update();
+    const gpMenu = gamepadManager.getMenu();
+    if (gpMenu.connected) {
+      if (this.themeModal) {
+        if (gpMenu.backJustPressed) {
+          this.applyVisualTheme(normalizeThemeId(sharedProgress.theme), false);
+          this.themeModal.destroy();
+          this.themeModal = null;
+        }
+      } else if (this.isPaused) {
+        if (gpMenu.startJustPressed || gpMenu.backJustPressed) {
+          this.setPaused(false);
+        }
+      } else if (this.isGameOver) {
+        if (gpMenu.confirmJustPressed) {
+          this.scene.restart({
+            stageId: this.stageId,
+            difficulty: this.difficulty,
+            score: 0,
+            lives: DIFFICULTY_MODES[this.difficulty].lives,
+            weapon: 'pulse',
+            shield: false,
+          });
+          return;
+        } else if (gpMenu.backJustPressed) {
+          this.scene.start('TitleScene');
+          return;
+        }
+      } else if (this.isVictory) {
+        if (gpMenu.confirmJustPressed) {
+          this.scene.restart({
+            stageId: 1,
+            difficulty: this.difficulty,
+            score: 0,
+            lives: DIFFICULTY_MODES[this.difficulty].lives,
+            weapon: 'pulse',
+            shield: false,
+          });
+          return;
+        } else if (gpMenu.backJustPressed) {
+          this.scene.start('TitleScene');
+          return;
+        }
+      } else if (!this.stageCleared && gpMenu.startJustPressed) {
+        this.setPaused(true);
+      }
+    }
+
+    if (this.isPaused || this.isGameOver || this.isVictory) {
+      this.syncWindowState();
+      return;
+    }
+
+    const dt = Math.min(0.05, delta / 1000);
+    const cam = this.cameras.main;
+
+    // Update moving platforms (supports both horizontal dx and vertical dy!)
+    this.movingPlatforms.forEach((mp) => {
+      const sp = mp.sprite;
+      const body = sp.body as Phaser.Physics.Arcade.Body;
+      const prevX = sp.x;
+      const prevY = sp.y;
+      const span = Math.max(1, Math.hypot(mp.dx, mp.dy));
+      mp.phase += (mp.speed / span) * dt;
+      const offset = Math.sin(mp.phase);
+      sp.x = mp.startX + mp.dx * offset;
+      sp.y = mp.startY + mp.dy * offset;
+      body.updateFromGameObject();
+
+      if (this.standingMovingPlat === mp) {
+        const pBody = this.player.sprite.body as Phaser.Physics.Arcade.Body;
+        if (pBody.blocked.down || pBody.touching.down) {
+          this.player.sprite.x += sp.x - prevX;
+          this.player.sprite.y += sp.y - prevY;
+        }
+      }
+    });
+    this.standingMovingPlat = null;
+
+    // Animate stage environmental props
+    this.searchlights.forEach((sl) => {
+      sl.shape.setRotation(sl.baseRot + Math.sin(this.time.now * 0.001 * sl.speed) * sl.amp);
+    });
+    this.swayingVines.forEach((sv) => {
+      sv.rect.setRotation(sv.baseAngle + Math.sin(this.time.now * 0.0015 * sv.speed) * 0.09);
+    });
+    this.pulsingProps.forEach((pp) => {
+      pp.obj.setAlpha(pp.baseAlpha + Math.sin(this.time.now * 0.001 * pp.speed + pp.offset) * 0.14);
+    });
+
+    // Update exploding bridges & hidden landmines
+    this.updateBridges(dt);
+    this.updateLandmines(dt);
+
+    // Update timed hazards (steam / laser gates)
+    const playerHitBounds = this.player.getHitBounds();
+    this.hazards.forEach((hz) => {
+      if (hz.def.kind === 'acid' || hz.def.kind === 'magma') {
+        hz.rect.setAlpha(0.18 + Math.sin(this.time.now * 0.008) * 0.08);
+      } else {
+        const period = (hz.def.periodMs ?? 2400) / 1000;
+        hz.timer = (hz.timer + dt) % period;
+        const phase = hz.timer / period;
+        if (phase < 0.45) {
+          hz.active = false;
+          hz.rect.setFillStyle(this.stage.palette.hazardColor, 0.08);
+        } else if (phase < 0.65) {
+          hz.active = false;
+          const blink = Math.floor(this.time.now / 70) % 2 === 0;
+          hz.rect.setFillStyle(0xfef08a, blink ? 0.55 : 0.18);
+        } else {
+          hz.active = true;
+          hz.rect.setFillStyle(this.stage.palette.hazardColor, 0.92);
+        }
+      }
+
+      const isPitHazard = hz.def.kind === 'magma' || hz.def.kind === 'acid';
+      if (hz.active && (isPitHazard || !this.player.isInvulnerable()) && !this.stageCleared && !this.isGameOver) {
+        const hb = hz.rect.getBounds();
+        if (Phaser.Geom.Intersects.RectangleToRectangle(playerHitBounds, hb)) {
+          this.damagePlayer(isPitHazard);
+        }
+      }
+    });
+
+    // Periodic wind gust on Stage 6
+    let windPush = 0;
+    if (this.stage.windForceX !== 0) {
+      this.windTimer = (this.windTimer + dt) % 6.0;
+      this.windActive = this.windTimer >= 3.2;
+      if (this.windActive) {
+        windPush = this.stage.windForceX;
+      }
+      this.windNoticeText.setVisible(this.windActive);
+    } else {
+      this.windNoticeText.setVisible(false);
+    }
+
+    // Check Mid-Stage Squad Ambush trigger
+    if (
+      this.stage.ambush &&
+      !this.ambushTriggered &&
+      !this.bossTriggered &&
+      this.player.sprite.x >= this.stage.ambush.triggerX
+    ) {
+      this.ambushTriggered = true;
+      soundManager.bossWarning();
+      this.showBanner(this.stage.ambush.title, this.stage.ambush.subtitle, '#facc15', 2200);
+      this.enemies.spawnAmbushWave(this.stage.ambush.spawns);
+    }
+
+    // Check Boss Arena trigger
+    if (!this.bossTriggered && this.player.sprite.x >= this.stage.arenaX + 120) {
+      this.triggerBossEncounter();
+    }
+
+    // Camera scroll / clamp
+    const visW = cam.width / this.camZoom;
+    if (this.bossTriggered) {
+      const targetLeft = this.stage.arenaX;
+      this.camLockedLeft = targetLeft;
+      this.camLockedRight = Math.min(this.stage.length, targetLeft + 740);
+      const centerTargetX = (this.camLockedLeft + this.camLockedRight) * 0.5;
+      cam.scrollX = Phaser.Math.Linear(cam.scrollX, centerTargetX - cam.width * 0.5, Math.min(1, dt * 6));
+    } else {
+      const desiredScrollX = Phaser.Math.Clamp(
+        this.player.sprite.x - cam.width * 0.5 + 80,
+        this.camLockedLeft - (cam.width - visW) * 0.5,
+        this.stage.length - visW - (cam.width - visW) * 0.5,
+      );
+      cam.scrollX = desiredScrollX;
+      this.camLockedRight = this.stage.length;
+    }
+    cam.scrollY = 230 - cam.height * 0.5;
+
+    // Update seamless horizontal parallax
+    const camLeftWorld = cam.scrollX + (cam.width - visW) * 0.5;
+    const camRightWorld = camLeftWorld + visW;
+    this.farBg.tilePositionX = camLeftWorld * 0.25 + (this.stage.motif === 'skytrain' ? this.time.now * 0.035 : 0);
+    this.themeMidBg.tilePositionX = camLeftWorld * 0.52 + (this.stage.motif === 'skytrain' ? this.time.now * 0.065 : 0);
+
+    // Ambient particles
+    this.ambientParticles.forEach((ap) => {
+      ap.rect.x += (ap.vx + (this.windActive ? -140 : 0)) * dt;
+      ap.rect.y += ap.vy * dt;
+      if (ap.rect.x < 0) ap.rect.x += cam.width;
+      if (ap.rect.x > cam.width) ap.rect.x -= cam.width;
+      if (ap.rect.y < 0) ap.rect.y += cam.height;
+      if (ap.rect.y > cam.height) ap.rect.y -= cam.height;
+    });
+
+    // Update Player
+    const minPlayX = this.bossTriggered ? this.camLockedLeft : 0;
+    const maxPlayX = this.bossTriggered ? this.camLockedRight : this.stage.length;
+    this.player.update(dt, this.stage.frictionMultiplier, windPush, minPlayX, maxPlayX);
+
+    // Pitfall check (still kills hero even during 5s blinking invulnerability)
+    if (this.player.sprite.y > 465 && !this.stageCleared && !this.isGameOver && this.player.isControllable()) {
+      this.damagePlayer(true);
+    }
+
+    // Update Enemies & Boss
+    this.enemies.update(dt, camLeftWorld, camRightWorld, this.player.sprite.x, this.player.sprite.y, this.boss.active);
+    this.boss.update(dt, this.player.sprite.x, this.player.sprite.y);
+    if (
+      this.boss.active &&
+      !this.boss.defeated &&
+      !this.player.isInvulnerable() &&
+      !this.stageCleared &&
+      !this.isGameOver &&
+      this.boss.isTouchingHazard(this.player.getHitBounds())
+    ) {
+      this.damagePlayer();
+    }
+
+    // Update Projectiles
+    const targets: Targetable[] = [...this.enemies.getTargets(), ...this.boss.getTargets()];
+    this.projectiles.update(dt, camLeftWorld, camRightWorld, targets);
+
+    this.refreshHUD();
+    this.syncWindowState();
+  }
+
+  private triggerBossEncounter(): void {
+    this.bossTriggered = true;
+    soundManager.bossWarning();
+    soundManager.playBgm('boss');
+    this.showBanner('WARNING // BOSS DETECTED', this.stage.bossName, '#ef4444', 2400);
+
+    const arenaLeft = this.stage.arenaX;
+    const arenaRight = Math.min(this.stage.length, arenaLeft + 740);
+    this.boss.spawnBoss(this.stageId, this.stage.bossName, arenaLeft, arenaRight, () => this.onBossDefeated());
+    this.bossBarGroup.setVisible(true);
+  }
+
+  private onBulletHitEnemy(bullet: Phaser.Physics.Arcade.Sprite, enemy: Phaser.Physics.Arcade.Sprite): void {
+    if (!bullet.active || !enemy.active) return;
+    if (!this.projectiles.canLaserHit(bullet, enemy)) return;
+    const dmg = (bullet.getData('damage') as number) || 1;
+    const col = (bullet.getData('color') as number) || 0x38bdf8;
+    const hx = bullet.x;
+    const hy = bullet.y;
+    const ex = enemy.x;
+    const ey = enemy.y - enemy.displayHeight * 0.5;
+    if (!bullet.getData('piercing')) {
+      bullet.destroy();
+    }
+    this.projectiles.spawnHitSparks(hx, hy, col, dmg >= 2 ? 7 : 5, dmg >= 2);
+    const res = this.enemies.damageEnemy(enemy, dmg);
+    if (res.killed) {
+      this.spawnFloatingText(ex, ey - 10, `+${res.score}`, '#fef08a');
+      this.addScore(res.score);
+    }
+  }
+
+  private onBulletHitBoss(bullet: Phaser.Physics.Arcade.Sprite, part: Phaser.Physics.Arcade.Sprite): void {
+    if (!bullet.active || !part.active) return;
+    if (!this.projectiles.canLaserHit(bullet, part)) return;
+    const dmg = (bullet.getData('damage') as number) || 1;
+    const col = (bullet.getData('color') as number) || 0x38bdf8;
+    const damageable = Boolean(part.getData('damageable'));
+    const isSubPart = Boolean(part.getData('isTurret') || part.getData('isShield'));
+    const hx = bullet.x;
+    const hy = bullet.y;
+    const px = part.x;
+    const py = part.y;
+    if (!bullet.getData('piercing')) {
+      bullet.destroy();
+    }
+    this.projectiles.spawnHitSparks(hx, hy, damageable ? col : 0x94a3b8, damageable ? 7 : 4, damageable && dmg >= 2);
+    this.boss.damagePart(part, dmg);
+    if (isSubPart && !part.active) {
+      this.spawnFloatingText(px, py - 14, '+250', '#fb923c');
+      this.addScore(250);
+    }
+  }
+
+  private onCollectPowerUp(pu: Phaser.Physics.Arcade.Sprite): void {
+    const code = pu.getData('code') as PowerUpCode;
+    const px = pu.x;
+    const py = pu.y;
+    pu.destroy();
+    soundManager.powerup();
+    this.spawnFloatingText(px, py - 14, '+200', '#38bdf8');
+    this.addScore(200);
+
+    if (code === 'B') {
+      if (this.player.hasShield) {
+        this.addScore(300);
+      }
+      this.player.hasShield = true;
+      this.showBanner('BARRIER ONLINE', 'ABSORBS 1 HIT', '#38bdf8', 1100);
+      return;
+    }
+
+    const map: Record<Exclude<PowerUpCode, 'B'>, WeaponType> = {
+      R: 'rapid',
+      S: 'spread',
+      L: 'laser',
+      H: 'homing',
+    };
+    const nextWeapon = map[code];
+    this.player.weapon = nextWeapon;
+    const meta = WEAPONS[nextWeapon];
+    this.showBanner(`WEAPON: ${meta.label}`, 'SYSTEM UPGRADED', meta.hex, 1100);
+  }
+
+  private findSafeGroundSpot(): { x: number; y: number } {
+    const cam = this.cameras.main;
+    const visW = cam.width / this.camZoom;
+    const camLeftWorld = cam.scrollX + (cam.width - visW) * 0.5;
+    const camRightWorld = camLeftWorld + visW;
+    let minPlayX = Math.max(this.bossTriggered ? this.camLockedLeft : 0, camLeftWorld + 36);
+    let maxPlayX = Math.min(this.bossTriggered ? this.camLockedRight : this.stage.length, camRightWorld - 36);
+    if (minPlayX > maxPlayX) {
+      minPlayX = this.bossTriggered ? this.camLockedLeft : 0;
+      maxPlayX = this.bossTriggered ? this.camLockedRight : this.stage.length;
+    }
+    const preferredX = this.player.getSafeX(minPlayX, maxPlayX);
+
+    const matchingSeg = this.stage.groundSegments.find(
+      (seg) => preferredX >= seg.x + 22 && preferredX <= seg.x + seg.w - 22,
+    );
+    if (matchingSeg) {
+      return {
+        x: preferredX,
+        y: Math.min(matchingSeg.y - 4, this.player.getSafeY() - 4),
+      };
+    }
+
+    let bestX = preferredX;
+    let bestY = 392;
+    let bestDist = Infinity;
+    for (const seg of this.stage.groundSegments) {
+      const segMin = Math.max(minPlayX, seg.x + 24);
+      const segMax = Math.min(maxPlayX, seg.x + seg.w - 24);
+      if (segMin <= segMax) {
+        const clamped = Phaser.Math.Clamp(preferredX, segMin, segMax);
+        const d = Math.abs(clamped - preferredX);
+        if (d < bestDist) {
+          bestDist = d;
+          bestX = clamped;
+          bestY = seg.y - 4;
+        }
+      }
+    }
+    return { x: bestX, y: bestY };
+  }
+
+  private damagePlayer(pitfall = false): void {
+    if (!this.player.alive || this.stageCleared || this.isGameOver) return;
+    if (!pitfall && !this.player.canTakeDamage()) return;
+
+    if (!pitfall && this.player.hasShield) {
+      this.player.hasShield = false;
+      this.player.grantInvuln(5000);
+      this.player.playHitFeedback(true);
+      soundManager.shieldHit();
+      this.cameras.main.shake(85, 0.0032);
+      return;
+    }
+
+    this.player.playHitFeedback(false);
+    soundManager.playerHit();
+    this.cameras.main.shake(120, 0.0045);
+    this.lives = Math.max(0, this.lives - 1);
+    this.triggerLifeLostFeedback();
+
+    if (this.lives <= 0) {
+      this.lives = 0;
+      this.triggerGameOver();
+      return;
+    }
+
+    if (!pitfall && this.player.weapon !== 'pulse') {
+      this.player.weapon = 'pulse';
+    }
+    this.resetBridges();
+
+    if (pitfall) {
+      const spot = this.findSafeGroundSpot();
+      this.player.respawnAtSafeSpot(spot.x, spot.y);
+    } else {
+      // Continue normally in place where the hero was, with 5 seconds of blinking invulnerability
+      this.player.grantInvuln(5000);
+    }
+  }
+
+  private triggerLifeLostFeedback(): void {
+    if (this.player?.sprite?.active) {
+      this.spawnFloatingText(this.player.sprite.x, this.player.sprite.y - 38, '-1 LIFE', '#f87171', '11px');
+    }
+    if (this.livesCountText) {
+      this.livesCountText.setText(`LIVES: ${String(this.lives).padStart(2, '0')}`);
+      this.livesTweenActive = true;
+      this.livesCountText.setColor('#ef4444').setScale(1.25);
+      this.tweens.killTweensOf(this.livesCountText);
+      this.tweens.add({
+        targets: this.livesCountText,
+        scale: 1,
+        duration: 400,
+        ease: 'Back.easeOut',
+        onComplete: () => {
+          this.livesTweenActive = false;
+          if (this.livesCountText) this.livesCountText.setColor(this.getLivesRestColor());
+        },
+      });
+    }
+    if (this.lifeIcon) {
+      this.lifeIcon.setTint(0xef4444).setTintMode(Phaser.TintModes.FILL).setScale(this.lifeIconBaseScale * 1.28);
+      this.tweens.killTweensOf(this.lifeIcon);
+      this.tweens.add({
+        targets: this.lifeIcon,
+        scale: this.lifeIconBaseScale,
+        duration: 380,
+        ease: 'Back.easeOut',
+        onComplete: () => {
+          if (this.lifeIcon) this.lifeIcon.clearTint().setTintMode(Phaser.TintModes.MULTIPLY);
+        },
+      });
+    }
+  }
+
+  private onBossDefeated(): void {
+    if (this.stageCleared) return;
+    this.stageCleared = true;
+    this.bossBarGroup.setVisible(false);
+
+    const stageBonus = 1000 + this.stageId * 500;
+    this.addScore(stageBonus);
+
+    if (!sharedProgress.clearedStages.includes(this.stageId)) {
+      sharedProgress.clearedStages.push(this.stageId);
+    }
+    sharedProgress.highScore = Math.max(sharedProgress.highScore, this.score);
+    saveProgress(sharedProgress).catch(() => {});
+
+    this.showBanner(`STAGE ${this.stageId} CLEAR!`, `BOSS BONUS +${stageBonus}`, '#facc15', 2200);
+
+    this.time.delayedCall(2400, () => {
+      if (!this.sys.isActive()) return;
+      if (this.stageId < STAGES.length) {
+        this.scene.restart({
+          stageId: this.stageId + 1,
+          difficulty: this.difficulty,
+          score: this.score,
+          lives: this.lives,
+          weapon: this.player.weapon,
+          shield: this.player.hasShield,
+        });
+      } else {
+        this.triggerVictory();
+      }
+    });
+  }
+
+  private addScore(pts: number): void {
+    this.score += pts;
+    let gainedLives = 0;
+    while (this.score >= this.nextExtraLifeScore) {
+      this.nextExtraLifeScore += 1000;
+      this.lives = Math.min(99, this.lives + 1);
+      gainedLives += 1;
+    }
+    if (gainedLives > 0) {
+      this.triggerOneUpFeedback(gainedLives);
+    }
+    if (this.score > sharedProgress.highScore) {
+      sharedProgress.highScore = this.score;
+    }
+  }
+
+  private triggerOneUpFeedback(gainedLives: number): void {
+    soundManager.oneUp();
+    const label = gainedLives > 1 ? `1-UP ×${gainedLives}!` : '1-UP!';
+    if (this.player?.sprite?.active) {
+      this.spawnFloatingText(this.player.sprite.x, this.player.sprite.y - 64, label, '#4ade80', '15px');
+    }
+    if (this.livesCountText) {
+      this.livesCountText.setText(`LIVES: ${String(this.lives).padStart(2, '0')}`);
+      this.livesTweenActive = true;
+      this.livesCountText.setColor('#4ade80').setScale(1.28);
+      this.tweens.killTweensOf(this.livesCountText);
+      this.tweens.add({
+        targets: this.livesCountText,
+        scale: 1,
+        duration: 450,
+        ease: 'Back.easeOut',
+        onComplete: () => {
+          this.livesTweenActive = false;
+          if (this.livesCountText) this.livesCountText.setColor(this.getLivesRestColor());
+        },
+      });
+    }
+    if (this.lifeIcon) {
+      this.lifeIcon.setTint(0x4ade80).setTintMode(Phaser.TintModes.FILL).setScale(this.lifeIconBaseScale * 1.32);
+      this.tweens.killTweensOf(this.lifeIcon);
+      this.tweens.add({
+        targets: this.lifeIcon,
+        scale: this.lifeIconBaseScale,
+        duration: 420,
+        ease: 'Back.easeOut',
+        onComplete: () => {
+          if (this.lifeIcon) this.lifeIcon.clearTint().setTintMode(Phaser.TintModes.MULTIPLY);
+        },
+      });
+    }
+    if (!this.stageCleared) {
+      this.showBanner('1-UP // EXTRA LIFE!', `+${gainedLives} VANGUARD UNIT`, '#4ade80', 1200);
+    }
+  }
+
+  private spawnFloatingText(x: number, y: number, text: string, color: string, fontSize = '11px'): void {
+    const lbl = this.add
+      .text(x, y, text, {
+        fontFamily: 'Silkscreen, monospace',
+        fontSize,
+        fontStyle: 'bold',
+        color,
+        stroke: '#020617',
+        strokeThickness: 4,
+      })
+      .setOrigin(0.5)
+      .setDepth(32);
+    this.tweens.add({
+      targets: lbl,
+      y: y - 34,
+      alpha: 0,
+      duration: 950,
+      ease: 'Cubic.easeOut',
+      onComplete: () => lbl.destroy(),
+    });
+  }
+
+  private updateCameraZoomAndLayout(): void {
+    const w = this.scale.width;
+    const h = this.scale.height;
+    const zoom = Phaser.Math.Clamp(Math.min(w / 560, h / 450), 0.72, 2.2);
+    this.camZoom = zoom;
+    const cam = this.cameras.main;
+    cam.setZoom(zoom);
+
+    const vx0 = w * 0.5 - (w * 0.5) / zoom;
+    const vy0 = h * 0.5 - (h * 0.5) / zoom;
+    this.hudVx0 = vx0;
+    this.hudVy0 = vy0;
+    this.hudRoot.setPosition(vx0, vy0).setScale(1 / zoom);
+
+    const bleed = 24;
+    const bgScale = (h / zoom + bleed * 2) / 1024;
+    const bgTileW = Math.ceil((w / zoom + bleed * 2) / bgScale) + 4;
+    this.farBg
+      .setPosition(vx0 - bleed, vy0 - bleed)
+      .setSize(bgTileW, 1024)
+      .setScale(bgScale);
+    this.themeMidBg
+      .setPosition(vx0 - bleed, vy0 - bleed)
+      .setSize(bgTileW, 1024)
+      .setScale(bgScale);
+    this.skyGlow.setPosition(vx0 - bleed, vy0 - bleed).setSize(w / zoom + bleed * 2, (h / zoom) * 0.55);
+    this.skyOrbPrimary.setPosition(vx0 + (w / zoom) * 0.78, vy0 + (h / zoom) * 0.2);
+    this.skyOrbSecondary.setPosition(vx0 + (w / zoom) * 0.68, vy0 + (h / zoom) * 0.26);
+    this.bgDimmer.setPosition(vx0 - bleed, vy0 - bleed).setSize(w / zoom + bleed * 2, h / zoom + bleed * 2);
+
+    this.rebuildHUD(w, h);
+    if (this.modalMode) {
+      const mode = this.modalMode;
+      this.clearModal();
+      this.openEndModal(mode);
+    }
+  }
+
+  private screenToCam(sx: number, sy: number): { x: number; y: number } {
+    return {
+      x: this.hudVx0 + sx / this.camZoom,
+      y: this.hudVy0 + sy / this.camZoom,
+    };
+  }
+
+  private rebuildHUD(w: number, h: number): void {
+    this.hudRoot.removeAll(true);
+    this.directHudItems.forEach((o) => o.destroy());
+    this.directHudItems = [];
+    this.livesTweenActive = false;
+
+    const compact = w < 640;
+    const narrow = w < 460;
+    const pad = narrow ? 10 : 16;
+    const theme = VISUAL_THEMES[this.activeTheme];
+    const tp = getThemedStagePalette(this.stage, this.activeTheme);
+
+    // Top-left plate: Score, Stage, Lives & Mode
+    const rightPlateW = narrow ? Math.max(144, Math.floor((w - pad * 3) * 0.42)) : compact ? 186 : 234;
+    const leftPlateW = narrow ? Math.max(176, w - pad * 3 - rightPlateW) : compact ? 248 : 304;
+    const leftPlateH = compact ? 68 : 78;
+    const leftPlate = this.add
+      .rectangle(pad, pad, leftPlateW, leftPlateH, theme.hudBg, 0.86)
+      .setOrigin(0, 0)
+      .setStrokeStyle(2, theme.hudBorder);
+
+    this.scoreText = this.add.text(pad + 10, pad + 7, `SCORE ${String(this.score).padStart(6, '0')}`, {
+      fontFamily: 'Silkscreen, monospace',
+      fontSize: narrow ? '11px' : compact ? '12px' : '15px',
+      fontStyle: 'bold',
+      color: '#f8fafc',
+    });
+
+    const diffMeta = DIFFICULTY_MODES[this.difficulty];
+    this.modeBadge = this.add
+      .text(pad + leftPlateW - 10, pad + (compact ? 8 : 10), `[${diffMeta.shortLabel}]`, {
+        fontFamily: 'Silkscreen, monospace',
+        fontSize: narrow ? '8px' : compact ? '9px' : '11px',
+        fontStyle: 'bold',
+        color: diffMeta.hex,
+      })
+      .setOrigin(1, 0);
+
+    this.stageText = this.add.text(pad + 10, pad + (compact ? 25 : 29), `STG ${this.stageId}/8 ${this.stage.name}`, {
+      fontFamily: 'Silkscreen, monospace',
+      fontSize: narrow ? '8px' : compact ? '9px' : '11px',
+      color: tp.accentHex,
+    });
+    this.hudRoot.add([leftPlate, this.scoreText, this.modeBadge, this.stageText]);
+
+    const lifeY = pad + (compact ? 51 : 57);
+    this.lifeIconBaseScale = narrow ? 0.62 : compact ? 0.68 : 0.76;
+    this.lifeIcon = this.add.image(pad + 19, lifeY, `vanguard_helmet${theme.heroSuffix}`).setScale(this.lifeIconBaseScale);
+    this.livesCountText = this.add
+      .text(pad + 34, lifeY, `LIVES: ${String(this.lives).padStart(2, '0')}`, {
+        fontFamily: 'Silkscreen, monospace',
+        fontSize: narrow ? '11px' : compact ? '12px' : '14px',
+        fontStyle: 'bold',
+        color: this.getLivesRestColor(),
+      })
+      .setOrigin(0, 0.5);
+
+    this.shieldBadge = this.add
+      .text(pad + leftPlateW - 10, lifeY, '[SHIELD]', {
+        fontFamily: 'Silkscreen, monospace',
+        fontSize: narrow ? '8px' : compact ? '9px' : '10px',
+        fontStyle: 'bold',
+        color: '#22d3ee',
+      })
+      .setOrigin(1, 0.5)
+      .setVisible(this.player?.hasShield ?? false);
+    this.hudRoot.add([this.lifeIcon, this.livesCountText, this.shieldBadge]);
+
+    // Top-right plate: Active Weapon + SFX + PAD + PAUSE
+    const rightX = w - pad - rightPlateW;
+    const rightPlate = this.add
+      .rectangle(rightX, pad, rightPlateW, leftPlateH, theme.hudBg, 0.86)
+      .setOrigin(0, 0)
+      .setStrokeStyle(2, theme.hudBorder);
+    const meta = WEAPONS[this.player?.weapon ?? 'pulse'];
+    this.weaponBadgeBg = this.add
+      .rectangle(rightX + 10, pad + 8, rightPlateW - 20, 26, meta.color, 0.22)
+      .setOrigin(0, 0)
+      .setStrokeStyle(1, meta.color);
+    this.weaponBadgeText = this.add
+      .text(rightX + rightPlateW / 2, pad + 21, `[${meta.code}] ${meta.label}`, {
+        fontFamily: 'Silkscreen, monospace',
+        fontSize: narrow ? '10px' : compact ? '11px' : '13px',
+        fontStyle: 'bold',
+        color: meta.hex,
+      })
+      .setOrigin(0.5);
+
+    this.hudRoot.add([rightPlate, this.weaponBadgeBg, this.weaponBadgeText]);
+
+    const btnW = Math.floor((rightPlateW - 32) / 3);
+    const invScale = 1 / this.camZoom;
+
+    const addMiniBtn = (idx: number, label: string, onClick: () => void): Phaser.GameObjects.Text => {
+      const bx = rightX + 10 + idx * (btnW + 6);
+      const pos = this.screenToCam(bx, pad + 40);
+      const bg = this.add
+        .rectangle(pos.x, pos.y, btnW, 24, 0x1e293b)
+        .setOrigin(0, 0)
+        .setScale(invScale)
+        .setDepth(52)
+        .setStrokeStyle(1, 0x475569)
+        .setScrollFactor(0)
+        .setInteractive({ useHandCursor: true });
+      const txtPos = this.screenToCam(bx + btnW / 2, pad + 52);
+      const txt = this.add
+        .text(txtPos.x, txtPos.y, label, {
+          fontFamily: 'Silkscreen, monospace',
+          fontSize: compact ? '9px' : '10px',
+          color: '#e2e8f0',
+        })
+        .setOrigin(0.5)
+        .setScale(invScale)
+        .setDepth(53)
+        .setScrollFactor(0);
+      bg.on('pointerdown', onClick);
+      this.directHudItems.push(bg, txt);
+      return txt;
+    };
+
+    this.muteBtnText = addMiniBtn(0, soundManager.isMuted() ? 'MUTE' : 'SFX', () => this.toggleMute());
+    this.padBtnText = addMiniBtn(1, retroController.isToggledOn() ? 'PAD*' : 'PAD', () => this.toggleRetroPad());
+    addMiniBtn(2, 'PAUSE', () => {
+      if (!this.isGameOver && !this.isVictory && !this.stageCleared) {
+        this.setPaused(!this.isPaused);
+      }
+    });
+
+    // Top-center Boss HP Bar
+    this.bossBarWidth = compact ? Math.min(w - 40, 260) : Math.min(320, w - leftPlateW - rightPlateW - 72);
+    const bossBarY = compact ? pad + 82 : pad + 18;
+    this.bossBarGroup = this.add.container(w / 2, bossBarY).setVisible(this.boss?.active && !this.boss?.defeated);
+    const barBg = this.add.rectangle(0, 18, this.bossBarWidth + 8, 16, 0x090d16, 0.9).setStrokeStyle(2, 0xef4444);
+    this.bossBarFill = this.add
+      .rectangle(-this.bossBarWidth / 2, 18, this.bossBarWidth, 10, 0xef4444)
+      .setOrigin(0, 0.5);
+    this.bossNameText = this.add
+      .text(0, 0, this.stage.bossName, {
+        fontFamily: 'Silkscreen, monospace',
+        fontSize: compact ? '10px' : '12px',
+        fontStyle: 'bold',
+        color: '#fca5a5',
+        backgroundColor: '#090d16cc',
+        padding: { x: 6, y: 2 },
+      })
+      .setOrigin(0.5);
+    this.bossBarGroup.add([barBg, this.bossBarFill, this.bossNameText]);
+    this.hudRoot.add(this.bossBarGroup);
+
+    const shortScreen = h < 480;
+    const bannerY = shortScreen ? h * 0.45 : h * 0.25;
+    this.bannerText = this.add
+      .text(w / 2, bannerY, '', {
+        fontFamily: 'Silkscreen, monospace',
+        fontSize: compact || shortScreen ? '13px' : '22px',
+        fontStyle: 'bold',
+        color: '#ffffff',
+        backgroundColor: '#060d18d8',
+        padding: { x: 14, y: 8 },
+        align: 'center',
+      })
+      .setOrigin(0.5)
+      .setVisible(false);
+    this.hudRoot.add(this.bannerText);
+
+    this.windNoticeText = this.add
+      .text(w / 2, pad + (compact ? 114 : 62), '<< CROSSWIND GUST <<', {
+        fontFamily: 'Silkscreen, monospace',
+        fontSize: '11px',
+        fontStyle: 'bold',
+        color: '#fde047',
+        backgroundColor: '#090d16cc',
+        padding: { x: 8, y: 3 },
+      })
+      .setOrigin(0.5)
+      .setVisible(false);
+    this.hudRoot.add(this.windNoticeText);
+
+    this.hudRoot.setScrollFactor(0, 0, true);
+  }
+
+  private getLivesRestColor(): string {
+    if (this.lives <= 0) return '#ef4444';
+    if (this.lives === 1) return '#f87171';
+    if (this.lives === 2) return '#fde047';
+    return '#f8fafc';
+  }
+
+  private refreshHUD(): void {
+    if (!this.scoreText) return;
+    this.scoreText.setText(`SCORE ${String(this.score).padStart(6, '0')}`);
+    this.livesCountText.setText(`LIVES: ${String(this.lives).padStart(2, '0')}`);
+    if (!this.livesTweenActive) {
+      this.livesCountText.setColor(this.getLivesRestColor());
+    }
+    this.shieldBadge.setVisible(this.player.hasShield);
+
+    const meta = WEAPONS[this.player.weapon];
+    this.weaponBadgeBg.setFillStyle(meta.color, 0.22).setStrokeStyle(1, meta.color);
+    this.weaponBadgeText.setText(`[${meta.code}] ${meta.label}`).setColor(meta.hex);
+
+    if (this.boss.active && !this.boss.defeated) {
+      this.bossBarGroup.setVisible(true);
+      const ratio = Phaser.Math.Clamp(this.boss.hp / Math.max(1, this.boss.maxHp), 0, 1);
+      this.bossBarFill.width = Math.max(2, this.bossBarWidth * ratio);
+      if (this.boss.phase >= 2) {
+        this.bossNameText.setText(`${this.stage.bossName} [ENRAGED]`).setColor('#fde047');
+        this.bossBarFill.setFillStyle(0xf97316);
+      } else {
+        this.bossNameText.setText(this.stage.bossName).setColor('#fca5a5');
+        this.bossBarFill.setFillStyle(0xef4444);
+      }
+    } else {
+      this.bossBarGroup.setVisible(false);
+    }
+  }
+
+  private showBanner(title: string, subtitle: string, hexColor: string, durationMs: number): void {
+    if (!this.bannerText) return;
+    this.bannerText.setText(`${title}\n${subtitle}`).setColor(hexColor).setVisible(true).setAlpha(1);
+    this.tweens.killTweensOf(this.bannerText);
+    this.tweens.add({
+      targets: this.bannerText,
+      alpha: 0,
+      delay: Math.max(200, durationMs - 400),
+      duration: 400,
+      onComplete: () => {
+        if (this.bannerText) this.bannerText.setVisible(false);
+      },
+    });
+  }
+
+  private toggleMute(): void {
+    soundManager.unlock();
+    const muted = soundManager.toggleMute();
+    sharedProgress.muted = muted;
+    saveProgress(sharedProgress).catch(() => {});
+    if (this.muteBtnText) {
+      this.muteBtnText.setText(muted ? 'MUTE' : 'SFX');
+    }
+    soundManager.uiClick();
+  }
+
+  private toggleRetroPad(): void {
+    soundManager.unlock();
+    soundManager.uiClick();
+    retroController.toggleUserOverride();
+    setTouchControls(!this.isPaused && !this.isGameOver && !this.isVictory);
+    if (this.padBtnText) {
+      this.padBtnText.setText(retroController.isToggledOn() ? 'PAD*' : 'PAD');
+    }
+  }
+
+  public setPaused(pause: boolean): void {
+    if (this.isPaused === pause) return;
+    this.isPaused = pause;
+    this.physics.world.isPaused = pause;
+    this.player?.clearTransientInputs();
+    if (pause) {
+      this.input.keyboard?.resetKeys();
+    }
+    setTouchControls(!pause && !this.isGameOver && !this.isVictory);
+    if (pause) {
+      this.openEndModal('pause');
+    } else {
+      this.clearModal();
+    }
+    this.syncWindowState();
+  }
+
+  private clearModal(): void {
+    this.modalItems.forEach((o) => o.destroy());
+    this.modalItems = [];
+    this.modalMode = null;
+  }
+
+  private triggerGameOver(): void {
+    this.isGameOver = true;
+    this.physics.world.isPaused = true;
+    this.player?.clearTransientInputs();
+    this.input.keyboard?.resetKeys();
+    soundManager.playBgm('none');
+    setTouchControls(false);
+    sharedProgress.highScore = Math.max(sharedProgress.highScore, this.score);
+    saveProgress(sharedProgress).catch(() => {});
+    this.openEndModal('gameover');
+    this.syncWindowState();
+  }
+
+  private triggerVictory(): void {
+    this.isVictory = true;
+    this.physics.world.isPaused = true;
+    this.player?.clearTransientInputs();
+    this.input.keyboard?.resetKeys();
+    soundManager.playBgm('none');
+    setTouchControls(false);
+    sharedProgress.highScore = Math.max(sharedProgress.highScore, this.score);
+    saveProgress(sharedProgress).catch(() => {});
+    this.openEndModal('victory');
+    this.syncWindowState();
+  }
+
+  private openEndModal(mode: 'pause' | 'gameover' | 'victory'): void {
+    this.clearModal();
+    this.modalMode = mode;
+    const w = this.scale.width;
+    const h = this.scale.height;
+    const invScale = 1 / this.camZoom;
+    const theme = VISUAL_THEMES[this.activeTheme];
+
+    const cPos = this.screenToCam(w / 2, h / 2);
+    const backdrop = this.add
+      .rectangle(cPos.x, cPos.y, w, h, 0x020617, 0.82)
+      .setScale(invScale)
+      .setDepth(70)
+      .setScrollFactor(0)
+      .setInteractive();
+    const boxW = Math.min(w - 32, 420);
+    const boxH = Math.min(h - 24, mode === 'pause' ? 358 : 310);
+    const borderCol = mode === 'victory' ? 0xfacc15 : mode === 'gameover' ? 0xef4444 : theme.accent;
+    const box = this.add
+      .rectangle(cPos.x, cPos.y, boxW, boxH, theme.hudBg, 0.96)
+      .setScale(invScale)
+      .setDepth(71)
+      .setScrollFactor(0)
+      .setStrokeStyle(3, borderCol);
+
+    const titleStr =
+      mode === 'victory' ? 'MISSION COMPLETE!' : mode === 'gameover' ? 'MISSION FAILED' : 'MISSION PAUSED';
+    const titleCol = mode === 'victory' ? '#facc15' : mode === 'gameover' ? '#f87171' : theme.accentHex;
+
+    const titlePos = this.screenToCam(w / 2, h / 2 - boxH / 2 + 32);
+    const title = this.add
+      .text(titlePos.x, titlePos.y, titleStr, {
+        fontFamily: 'Silkscreen, monospace',
+        fontSize: h < 450 ? '18px' : '22px',
+        fontStyle: 'bold',
+        color: titleCol,
+      })
+      .setOrigin(0.5)
+      .setScale(invScale)
+      .setDepth(72)
+      .setScrollFactor(0);
+
+    const subStr =
+      mode === 'victory'
+        ? `ALL 8 SYNDICATE SECTORS LIBERATED!\nFINAL SCORE: ${this.score}`
+        : `SECTOR ${this.stageId}: ${this.stage.name} [${DIFFICULTY_MODES[this.difficulty].label}]\nSCORE: ${this.score}  |  BEST: ${sharedProgress.highScore}`;
+
+    const subPos = this.screenToCam(w / 2, h / 2 - boxH / 2 + 76);
+    const sub = this.add
+      .text(subPos.x, subPos.y, subStr, {
+        fontFamily: 'Silkscreen, monospace',
+        fontSize: '12px',
+        color: '#cbd5e1',
+        align: 'center',
+        wordWrap: { width: boxW - 30 },
+      })
+      .setOrigin(0.5)
+      .setScale(invScale)
+      .setDepth(72)
+      .setScrollFactor(0);
+
+    this.modalItems.push(backdrop, box, title, sub);
+
+    const addModalBtn = (yOff: number, label: string, fill: number, cb: () => void) => {
+      const btnPos = this.screenToCam(w / 2, h / 2 + yOff);
+      const bg = this.add
+        .rectangle(btnPos.x, btnPos.y, 248, 34, fill)
+        .setScale(invScale)
+        .setDepth(72)
+        .setStrokeStyle(2, 0x94a3b8)
+        .setScrollFactor(0)
+        .setInteractive({ useHandCursor: true });
+      const txt = this.add
+        .text(btnPos.x, btnPos.y, label, {
+          fontFamily: 'Silkscreen, monospace',
+          fontSize: '12px',
+          fontStyle: 'bold',
+          color: '#ffffff',
+        })
+        .setOrigin(0.5)
+        .setScale(invScale)
+        .setDepth(73)
+        .setScrollFactor(0);
+      bg.on('pointerover', () => bg.setScale(invScale * 1.03));
+      bg.on('pointerout', () => bg.setScale(invScale));
+      bg.on('pointerdown', () => {
+        soundManager.uiClick();
+        cb();
+      });
+      this.modalItems.push(bg, txt);
+    };
+
+    const restartLives = DIFFICULTY_MODES[this.difficulty].lives;
+    if (mode === 'pause') {
+      addModalBtn(-42, 'RESUME', 0x0284c7, () => this.setPaused(false));
+      addModalBtn(0, `THEMES (${theme.name})`, 0x1e293b, () => this.openThemesModal());
+      addModalBtn(42, `RETRO PAD: ${retroController.isToggledOn() ? 'ON' : 'OFF'}`, 0x0f766e, () => {
+        this.toggleRetroPad();
+        this.openEndModal('pause');
+      });
+      addModalBtn(84, 'RESTART STAGE', 0x334155, () =>
+        this.scene.restart({
+          stageId: this.stageId,
+          difficulty: this.difficulty,
+          score: 0,
+          lives: restartLives,
+          weapon: 'pulse',
+          shield: false,
+        }),
+      );
+      addModalBtn(126, 'TITLE SCREEN', 0x1e293b, () => this.scene.start('TitleScene'));
+    } else if (mode === 'gameover') {
+      addModalBtn(-6, 'CONTINUE STAGE', 0x0284c7, () =>
+        this.scene.restart({
+          stageId: this.stageId,
+          difficulty: this.difficulty,
+          score: 0,
+          lives: restartLives,
+          weapon: 'pulse',
+          shield: false,
+        }),
+      );
+      addModalBtn(40, 'NEXT STAGE TEST', 0x334155, () =>
+        this.scene.restart({
+          stageId: (this.stageId % STAGES.length) + 1,
+          difficulty: this.difficulty,
+          score: 0,
+          lives: restartLives,
+          weapon: 'pulse',
+          shield: false,
+        }),
+      );
+      addModalBtn(86, 'STAGE SELECT', 0x1e293b, () => this.scene.start('TitleScene'));
+    } else {
+      addModalBtn(-6, 'PLAY AGAIN', 0x0284c7, () =>
+        this.scene.restart({
+          stageId: 1,
+          difficulty: this.difficulty,
+          score: 0,
+          lives: restartLives,
+          weapon: 'pulse',
+          shield: false,
+        }),
+      );
+      addModalBtn(40, 'STAGE SELECT', 0x334155, () => this.scene.start('TitleScene'));
+    }
+  }
+
+  private openThemesModal(initialOverride?: ThemeId): void {
+    if (this.themeModal) return;
+    const savedBefore = normalizeThemeId(sharedProgress.theme);
+    this.themeModal = new ThemeModal(
+      this,
+      {
+        initialTheme: initialOverride ?? savedBefore,
+        onPreview: (tid) => {
+          this.applyVisualTheme(tid, false);
+        },
+        onApply: (tid) => {
+          this.applyVisualTheme(tid, true);
+          this.themeModal?.destroy();
+          this.themeModal = null;
+          if (this.isPaused) {
+            this.openEndModal('pause');
+          }
+        },
+        onClose: () => {
+          this.applyVisualTheme(savedBefore, false);
+          this.themeModal?.destroy();
+          this.themeModal = null;
+        },
+      },
+      true,
+      this.camZoom,
+      (sx, sy) => this.screenToCam(sx, sy),
+    );
+  }
+
+  public applyVisualTheme(themeId: ThemeId, persist = true): void {
+    this.activeTheme = normalizeThemeId(themeId);
+    ensureThemeStageTextures(this, this.activeTheme);
+    if (persist) {
+      sharedProgress.theme = this.activeTheme;
+      saveProgress(sharedProgress).catch(() => {});
+    }
+
+    const theme = VISUAL_THEMES[this.activeTheme];
+    const tp = getThemedStagePalette(this.stage, this.activeTheme);
+    const suffix = theme.heroSuffix;
+
+    if (this.farBg) this.farBg.setTint(theme.bgTint);
+    if (this.themeMidBg) this.themeMidBg.setTexture(theme.parallaxKey);
+    if (this.bgDimmer) this.bgDimmer.setFillStyle(theme.atmosColor, theme.atmosAlpha);
+    this.syncSkyOrbs();
+    this.buildThemeScenery();
+    this.buildAmbientParticles();
+
+    const groundKey = `tile_ground_${this.stageId}${suffix}`;
+    const platKey = `tile_plat_${this.stageId}${suffix}`;
+    const bridgeKey = `bridge_seg_${this.stageId}${suffix}`;
+
+    this.solidPlatforms?.getChildren().forEach((obj) => {
+      (obj as Phaser.Physics.Arcade.Image).setTexture(groundKey);
+    });
+    this.oneWayPlatforms?.getChildren().forEach((obj) => {
+      (obj as Phaser.Physics.Arcade.Image).setTexture(platKey);
+    });
+    this.bridgePlatforms?.getChildren().forEach((obj) => {
+      (obj as Phaser.Physics.Arcade.Image).setTexture(bridgeKey);
+    });
+    this.groundFillRects.forEach((r) => {
+      if (r.active) r.setFillStyle(tp.groundFill);
+    });
+
+    this.projectiles?.setTheme(this.activeTheme);
+    this.player?.setTheme(this.activeTheme);
+
+    this.rebuildHUD(this.scale.width, this.scale.height);
+    if (this.modalMode && !this.themeModal) {
+      const m = this.modalMode;
+      this.openEndModal(m);
+    }
+    this.syncWindowState();
+  }
+
+  private syncWindowState(): void {
+    if (!window.game) return;
+    window.game.state = {
+      screen: this.isVictory ? 'victory' : this.isGameOver ? 'gameover' : this.isPaused ? 'paused' : 'playing',
+      difficulty: this.difficulty,
+      theme: this.activeTheme,
+      stage: this.stageId,
+      stageName: this.stage.name,
+      score: this.score,
+      highScore: sharedProgress.highScore,
+      lives: this.lives,
+      weapon: this.player?.weapon ?? 'pulse',
+      shield: this.player?.hasShield ?? false,
+      bossActive: this.boss?.active ?? false,
+      bossName: this.boss?.bossName ?? '',
+      bossHp: this.boss?.hp ?? 0,
+      bossMaxHp: this.boss?.maxHp ?? 1,
+      gamepadConnected: gamepadManager.isConnected(),
+      player: this.player
+        ? this.player.getSnapshot()
+        : {
+            x: 0,
+            y: 0,
+            vx: 0,
+            vy: 0,
+            grounded: true,
+            crouching: false,
+            sliding: false,
+            facing: 1,
+            aimAngleDeg: 0,
+          },
+    };
+  }
+}
