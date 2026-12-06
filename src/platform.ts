@@ -1,19 +1,20 @@
 import { DifficultyMode, SaveProgress } from './types';
 import { normalizeThemeId } from './data/themes';
 import { retroController } from './ui/RetroController';
+import { GAME_CONFIG } from './gameConfig';
 
 const STORAGE_KEY = 'strikeforce_progress_v2';
 const LEGACY_STORAGE_KEY = 'strikeforce_progress_v1';
-export const TOTAL_STAGES = 25;
+export const TOTAL_STAGES = GAME_CONFIG.progression.totalStages;
 
 const DEFAULT_PROGRESS: SaveProgress = {
   highScore: 0,
-  unlockedStage: 1,
-  highestUnlockedStage: 1,
+  unlockedStage: GAME_CONFIG.progression.defaultStartStage,
+  highestUnlockedStage: GAME_CONFIG.progression.defaultStartStage,
   clearedStages: [],
   muted: false,
-  difficulty: 'normal',
-  theme: 'neon_cyber',
+  difficulty: GAME_CONFIG.progression.defaultDifficulty,
+  theme: GAME_CONFIG.progression.defaultTheme,
   campaignV2: true,
 };
 
@@ -154,5 +155,62 @@ export function setTouchControls(playing: boolean): void {
     });
   } catch {
     // Ignore when running outside platform runtime
+  }
+}
+
+export function isTouchViewport(): boolean {
+  if (typeof window === 'undefined') return false;
+  return 'ontouchstart' in window || navigator.maxTouchPoints > 0;
+}
+
+export function isAnyTouchPadActive(): boolean {
+  if (retroController.isCustomActive()) return true;
+  return Boolean(window.pillowfort?.gamepad) && isTouchViewport();
+}
+
+export function getSafeAreaInsets(): { top: number; right: number; bottom: number; left: number } {
+  if (typeof window === 'undefined' || typeof getComputedStyle !== 'function') {
+    return { top: 0, right: 0, bottom: 0, left: 0 };
+  }
+  try {
+    const cs = getComputedStyle(document.documentElement);
+    const parse = (prop: string): number => {
+      const val = parseFloat(cs.getPropertyValue(prop));
+      return Number.isFinite(val) && val > 0 ? val : 0;
+    };
+    return {
+      top: parse('--sat'),
+      right: parse('--sar'),
+      bottom: parse('--sab'),
+      left: parse('--sal'),
+    };
+  } catch {
+    return { top: 0, right: 0, bottom: 0, left: 0 };
+  }
+}
+
+export function requestImmersiveFullscreen(): void {
+  if (typeof window === 'undefined' || !isTouchViewport()) return;
+  try {
+    if (window.self !== window.top) return;
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+    };
+    if (doc.fullscreenElement || doc.webkitFullscreenElement) return;
+    const el = document.documentElement as HTMLElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void;
+    };
+    if (typeof el.requestFullscreen === 'function') {
+      const p = el.requestFullscreen({ navigationUI: 'hide' } as FullscreenOptions);
+      if (p && typeof p.catch === 'function') p.catch(() => {});
+    } else if (typeof el.webkitRequestFullscreen === 'function') {
+      el.webkitRequestFullscreen();
+    }
+    const orient = screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> };
+    if (orient && typeof orient.lock === 'function') {
+      orient.lock('landscape').catch(() => {});
+    }
+  } catch {
+    // Ignore when fullscreen or orientation lock is unsupported
   }
 }

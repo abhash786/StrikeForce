@@ -11,6 +11,7 @@ export interface RetroPadInput {
 class RetroController {
   private root: HTMLDivElement | null = null;
   private dpadZone: HTMLDivElement | null = null;
+  private clusterZone: HTMLDivElement | null = null;
   private dpadArrows: Record<string, HTMLDivElement> = {};
   private dpadKnob: HTMLDivElement | null = null;
   private btnJump: HTMLButtonElement | null = null;
@@ -65,7 +66,7 @@ class RetroController {
     this.bombCount = Math.max(0, count);
     if (this.btnBomb) {
       this.btnBomb.textContent = `BOMB ${this.bombCount}`;
-      this.btnBomb.style.opacity = this.bombCount > 0 ? '1' : '0.45';
+      this.btnBomb.style.opacity = this.bombCount > 0 ? '0.92' : '0.4';
     }
   }
 
@@ -125,19 +126,24 @@ class RetroController {
           display: none;
           align-items: flex-end;
           justify-content: space-between;
-          padding: 16px 20px 18px 20px;
+          padding: 6px max(10px, env(safe-area-inset-right, 10px)) max(6px, env(safe-area-inset-bottom, 6px)) max(10px, env(safe-area-inset-left, 10px));
           font-family: 'Silkscreen', monospace;
         }
         .retro-pad-shell {
           pointer-events: auto;
           touch-action: none;
-          background: linear-gradient(160deg, rgba(24, 32, 48, 0.88), rgba(10, 14, 24, 0.92));
-          border: 2px solid rgba(100, 116, 139, 0.72);
-          box-shadow: inset 0 2px 6px rgba(255,255,255,0.12), 0 8px 20px rgba(0,0,0,0.65);
+          background: radial-gradient(circle at 50% 50%, rgba(15, 23, 42, 0.42), rgba(6, 9, 19, 0.56));
+          border: 1.5px solid rgba(148, 163, 184, 0.42);
+          box-shadow: inset 0 1px 4px rgba(255,255,255,0.08), 0 4px 12px rgba(0,0,0,0.4);
+          opacity: 0.68;
+          transition: opacity 0.1s ease;
+        }
+        .retro-pad-shell.is-active {
+          opacity: 0.96;
         }
         .retro-dpad-bezel {
-          width: 146px;
-          height: 146px;
+          width: 120px;
+          height: 120px;
           border-radius: 50%;
           position: relative;
           display: flex;
@@ -146,24 +152,24 @@ class RetroController {
         }
         .retro-dpad-cross-h, .retro-dpad-cross-v {
           position: absolute;
-          background: #1e293b;
-          border: 2px solid #475569;
-          border-radius: 7px;
+          background: rgba(30, 41, 59, 0.48);
+          border: 1.5px solid rgba(100, 116, 139, 0.52);
+          border-radius: 6px;
           pointer-events: none;
         }
         .retro-dpad-cross-h {
-          width: 112px;
-          height: 38px;
+          width: 90px;
+          height: 30px;
         }
         .retro-dpad-cross-v {
-          width: 38px;
-          height: 112px;
+          width: 30px;
+          height: 90px;
         }
         .retro-dpad-dir {
           position: absolute;
-          font-size: 12px;
+          font-size: 10px;
           font-weight: bold;
-          color: #94a3b8;
+          color: rgba(203, 213, 225, 0.72);
           pointer-events: none;
           transition: color 0.06s, text-shadow 0.06s;
         }
@@ -172,90 +178,95 @@ class RetroController {
           text-shadow: 0 0 10px #22d3ee;
         }
         .retro-dpad-knob {
-          width: 28px;
-          height: 28px;
+          width: 24px;
+          height: 24px;
           border-radius: 50%;
-          background: radial-gradient(circle at 35% 35%, #64748b, #1e293b);
-          border: 2px solid #94a3b8;
+          background: radial-gradient(circle at 35% 35%, rgba(148, 163, 184, 0.75), rgba(30, 41, 59, 0.75));
+          border: 1.5px solid rgba(203, 213, 225, 0.68);
           pointer-events: none;
           position: relative;
           z-index: 2;
           transition: transform 0.04s linear;
         }
         .retro-action-cluster {
-          border-radius: 26px;
-          padding: 12px 14px 14px 14px;
+          pointer-events: none;
           display: flex;
           flex-direction: column;
           align-items: flex-end;
-          gap: 10px;
+          gap: 6px;
+          opacity: 0.72;
+          transition: opacity 0.1s ease;
+        }
+        .retro-action-cluster.is-active {
+          opacity: 0.98;
         }
         .retro-btn-row {
           display: flex;
           align-items: flex-end;
-          gap: 14px;
+          gap: 10px;
         }
         .retro-arcade-btn {
           pointer-events: auto;
           touch-action: none;
           border-radius: 50%;
-          border: 3px solid #cbd5e1;
+          border: 2px solid rgba(226, 232, 240, 0.72);
           font-family: 'Silkscreen', monospace;
           font-weight: bold;
           color: #ffffff;
           text-shadow: 0 1px 3px rgba(0,0,0,0.85);
-          box-shadow: inset 0 -4px 0 rgba(0,0,0,0.35), 0 4px 10px rgba(0,0,0,0.55);
+          box-shadow: inset 0 -3px 0 rgba(0,0,0,0.28), 0 3px 8px rgba(0,0,0,0.45);
           cursor: pointer;
           transition: transform 0.05s, filter 0.05s;
         }
         .retro-arcade-btn.pressed {
-          transform: translateY(3px) scale(0.95);
+          transform: translateY(2px) scale(0.95);
           filter: brightness(1.22);
-          box-shadow: inset 0 -1px 0 rgba(0,0,0,0.4), 0 0 14px currentColor;
+          box-shadow: inset 0 -1px 0 rgba(0,0,0,0.35), 0 0 12px currentColor;
         }
         .retro-btn-fire {
-          width: 66px;
-          height: 66px;
-          font-size: 12px;
-          background: radial-gradient(circle at 35% 30%, #fb7185, #be123c);
-          border-color: #fda4af;
+          width: 56px;
+          height: 56px;
+          font-size: 10px;
+          background: radial-gradient(circle at 35% 30%, rgba(251, 113, 133, 0.78), rgba(190, 18, 60, 0.78));
+          border-color: rgba(253, 164, 175, 0.85);
           color: #fff1f2;
         }
         .retro-btn-jump {
-          width: 72px;
-          height: 72px;
-          font-size: 12px;
-          margin-bottom: 10px;
-          background: radial-gradient(circle at 35% 30%, #38bdf8, #0369a1);
-          border-color: #7dd3fc;
+          width: 60px;
+          height: 60px;
+          font-size: 10px;
+          margin-bottom: 5px;
+          background: radial-gradient(circle at 35% 30%, rgba(56, 189, 248, 0.78), rgba(3, 105, 161, 0.78));
+          border-color: rgba(125, 211, 252, 0.85);
           color: #f0f9ff;
         }
         .retro-util-row {
           display: flex;
           align-items: center;
-          gap: 8px;
+          gap: 6px;
         }
         .retro-btn-lock, .retro-btn-slide, .retro-btn-bomb {
           pointer-events: auto;
           touch-action: none;
-          padding: 5px 11px;
-          border-radius: 12px;
-          border: 2px solid #94a3b8;
-          background: linear-gradient(180deg, #475569, #1e293b);
+          padding: 4px 9px;
+          min-height: 26px;
+          border-radius: 10px;
+          border: 1.5px solid rgba(148, 163, 184, 0.7);
+          background: linear-gradient(180deg, rgba(71, 85, 105, 0.74), rgba(30, 41, 59, 0.78));
           color: #e2e8f0;
           font-family: 'Silkscreen', monospace;
-          font-size: 10px;
+          font-size: 9px;
           font-weight: bold;
           cursor: pointer;
         }
         .retro-btn-slide {
-          border-color: #2dd4bf;
-          background: linear-gradient(180deg, #0f766e, #134e4a);
+          border-color: rgba(45, 212, 191, 0.78);
+          background: linear-gradient(180deg, rgba(15, 118, 110, 0.76), rgba(19, 78, 74, 0.8));
           color: #ccfbf1;
         }
         .retro-btn-bomb {
-          border-color: #fbbf24;
-          background: linear-gradient(180deg, #dc2626, #7f1d1d);
+          border-color: rgba(251, 191, 36, 0.78);
+          background: linear-gradient(180deg, rgba(220, 38, 38, 0.76), rgba(127, 29, 29, 0.8));
           color: #fef3c7;
         }
         .retro-btn-lock.pressed {
@@ -273,19 +284,22 @@ class RetroController {
           border-color: #fef08a;
           color: #ffffff;
         }
-        @media (max-width: 640px) {
+        @media (max-width: 960px), (max-height: 540px), (pointer: coarse) {
           #retro-pad-overlay {
-            padding: 10px 12px 12px 12px;
+            padding: 4px max(8px, env(safe-area-inset-right, 8px)) max(4px, env(safe-area-inset-bottom, 4px)) max(8px, env(safe-area-inset-left, 8px));
           }
           .retro-dpad-bezel {
-            width: 128px;
-            height: 128px;
+            width: 108px;
+            height: 108px;
           }
-          .retro-dpad-cross-h { width: 98px; height: 34px; }
-          .retro-dpad-cross-v { width: 34px; height: 98px; }
-          .retro-btn-fire { width: 58px; height: 58px; font-size: 11px; }
-          .retro-btn-jump { width: 64px; height: 64px; font-size: 11px; }
-          .retro-btn-lock, .retro-btn-slide, .retro-btn-bomb { padding: 4px 8px; font-size: 9px; }
+          .retro-dpad-cross-h { width: 82px; height: 28px; }
+          .retro-dpad-cross-v { width: 28px; height: 82px; }
+          .retro-dpad-knob { width: 22px; height: 22px; }
+          .retro-btn-fire { width: 52px; height: 52px; font-size: 9px; }
+          .retro-btn-jump { width: 56px; height: 56px; font-size: 9px; margin-bottom: 4px; }
+          .retro-btn-row { gap: 9px; }
+          .retro-util-row { gap: 5px; }
+          .retro-btn-lock, .retro-btn-slide, .retro-btn-bomb { padding: 3px 8px; min-height: 24px; font-size: 9px; }
         }
       `;
       document.head.appendChild(style);
@@ -306,14 +320,14 @@ class RetroController {
     dpad.appendChild(crossV);
 
     const dirSpecs: Array<{ id: string; char: string; style: Partial<CSSStyleDeclaration> }> = [
-      { id: 'up', char: '▲', style: { top: '12px', left: '50%', transform: 'translateX(-50%)' } },
-      { id: 'down', char: '▼', style: { bottom: '12px', left: '50%', transform: 'translateX(-50%)' } },
-      { id: 'left', char: '◀', style: { left: '12px', top: '50%', transform: 'translateY(-50%)' } },
-      { id: 'right', char: '▶', style: { right: '12px', top: '50%', transform: 'translateY(-50%)' } },
-      { id: 'ul', char: '◤', style: { top: '20px', left: '22px', fontSize: '10px' } },
-      { id: 'ur', char: '◥', style: { top: '20px', right: '22px', fontSize: '10px' } },
-      { id: 'dl', char: '◣', style: { bottom: '20px', left: '22px', fontSize: '10px' } },
-      { id: 'dr', char: '◢', style: { bottom: '20px', right: '22px', fontSize: '10px' } },
+      { id: 'up', char: '▲', style: { top: '8px', left: '50%', transform: 'translateX(-50%)' } },
+      { id: 'down', char: '▼', style: { bottom: '8px', left: '50%', transform: 'translateX(-50%)' } },
+      { id: 'left', char: '◀', style: { left: '8px', top: '50%', transform: 'translateY(-50%)' } },
+      { id: 'right', char: '▶', style: { right: '8px', top: '50%', transform: 'translateY(-50%)' } },
+      { id: 'ul', char: '◤', style: { top: '14px', left: '16px', fontSize: '9px' } },
+      { id: 'ur', char: '◥', style: { top: '14px', right: '16px', fontSize: '9px' } },
+      { id: 'dl', char: '◣', style: { bottom: '14px', left: '16px', fontSize: '9px' } },
+      { id: 'dr', char: '◢', style: { bottom: '14px', right: '16px', fontSize: '9px' } },
     ];
     dirSpecs.forEach((spec) => {
       const el = document.createElement('div');
@@ -382,7 +396,8 @@ class RetroController {
 
     // Right: Retro Arcade Action Cluster (BOMB, SLIDE, AIM LOCK, FIRE, JUMP)
     const cluster = document.createElement('div');
-    cluster.className = 'retro-pad-shell retro-action-cluster';
+    cluster.className = 'retro-action-cluster';
+    this.clusterZone = cluster;
 
     const utilRow = document.createElement('div');
     utilRow.className = 'retro-util-row';
@@ -391,7 +406,7 @@ class RetroController {
     bombBtn.type = 'button';
     bombBtn.className = 'retro-btn-bomb';
     bombBtn.textContent = `BOMB ${this.bombCount}`;
-    bombBtn.style.opacity = this.bombCount > 0 ? '1' : '0.45';
+    bombBtn.style.opacity = this.bombCount > 0 ? '0.92' : '0.4';
     this.btnBomb = bombBtn;
 
     const slideBtn = document.createElement('button');
@@ -470,7 +485,7 @@ class RetroController {
     const mx = this.mx;
     const my = this.my;
     if (this.dpadKnob) {
-      this.dpadKnob.style.transform = `translate(${mx * 16}px, ${my * 16}px)`;
+      this.dpadKnob.style.transform = `translate(${mx * 13}px, ${my * 13}px)`;
     }
     const setActive = (key: string, on: boolean) => {
       this.dpadArrows[key]?.classList.toggle('active', on);
@@ -483,6 +498,17 @@ class RetroController {
     setActive('ur', mx > 0 && my < 0);
     setActive('dl', mx < 0 && my > 0);
     setActive('dr', mx > 0 && my > 0);
+
+    const dpadEngaged = this.dpadPointerId !== null;
+    this.dpadZone?.classList.toggle('is-active', dpadEngaged);
+
+    const anyBtn =
+      this.firePointers.size > 0 ||
+      this.jumpPointers.size > 0 ||
+      this.lockPointers.size > 0 ||
+      this.slidePointers.size > 0 ||
+      this.bombPointers.size > 0;
+    this.clusterZone?.classList.toggle('is-active', anyBtn);
 
     this.btnFire?.classList.toggle('pressed', this.firePointers.size > 0);
     this.btnJump?.classList.toggle('pressed', this.jumpPointers.size > 0);

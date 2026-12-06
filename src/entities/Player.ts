@@ -5,6 +5,7 @@ import { ProjectileManager } from './ProjectileManager';
 import { soundManager } from '../audio/SoundManager';
 import { retroController } from '../ui/RetroController';
 import { gamepadManager } from '../input/GamepadManager';
+import { GAME_CONFIG } from '../gameConfig';
 
 const HERO_SCALE = 0.24;
 const RIFLE_SCALE = 0.165;
@@ -20,12 +21,12 @@ export class Player {
   private projectiles: ProjectileManager;
   private activeTheme: ThemeId = 'neon_cyber';
 
-  public weapon: WeaponType = 'pulse';
-  public weaponLevel: 1 | 2 | 3 = 1;
-  public bombs = 1;
-  public readonly maxBombs = 5;
+  public weapon: WeaponType = GAME_CONFIG.player.defaultWeapon;
+  public weaponLevel: 1 | 2 | 3 = GAME_CONFIG.player.defaultWeaponLevel;
+  public bombs: number = GAME_CONFIG.player.defaultBombs;
+  public readonly maxBombs: number = GAME_CONFIG.player.maxBombs;
   public onHoverbike = false;
-  public hasShield = false;
+  public hasShield: boolean = GAME_CONFIG.player.defaultShield;
   public facing: 1 | -1 = 1;
   public crouching = false;
   public sliding = false;
@@ -172,9 +173,9 @@ export class Player {
     ) => {
       if (!this.alive || !this.scene.sys.isActive()) return;
       if (currentlyOver && currentlyOver.length > 0) return;
-      if (pointer.y <= 95) return;
+      if (pointer.y <= 72) return;
       if (retroController.isCustomActive()) {
-        if (pointer.wasTouch || pointer.y > this.scene.scale.height - 180) return;
+        if (pointer.wasTouch || pointer.y > this.scene.scale.height - 130) return;
       }
       if (!pointer.wasTouch && !pointer.leftButtonDown()) return;
       this.mouseFireHeld = true;
@@ -361,8 +362,8 @@ export class Player {
       const ev = pointer?.event as MouseEvent | PointerEvent | undefined;
       const buttonsGone =
         ev && typeof ev.buttons === 'number' && !pointer.wasTouch && (ev.buttons & 1) === 0;
-      const pointerOnUi = retroController.isCustomActive() && pointer.y > this.scene.scale.height - 180;
-      if (!pointer || !pointer.isDown || buttonsGone || pointerOnUi || pointer.y <= 95) {
+      const pointerOnUi = retroController.isCustomActive() && pointer.y > this.scene.scale.height - 130;
+      if (!pointer || !pointer.isDown || buttonsGone || pointerOnUi || pointer.y <= 72) {
         this.clearMouseFire();
       } else {
         mouseShoot = true;
@@ -414,8 +415,8 @@ export class Player {
 
     if (grounded && !this.sliding && now >= this.slideCooldownUntil && wantSlide) {
       this.sliding = true;
-      this.slideUntil = now + 420;
-      this.slideCooldownUntil = now + 680;
+      this.slideUntil = now + GAME_CONFIG.movement.slideDurationMs;
+      this.slideCooldownUntil = now + GAME_CONFIG.movement.slideCooldownMs;
       this.slideDir = (hDir !== 0 ? hDir : this.facing) as 1 | -1;
       this.facing = this.slideDir;
       this.slideDustTimer = 0;
@@ -435,7 +436,7 @@ export class Player {
       } else if (!aimDown && jumpJustPressed) {
         this.sliding = false;
         body.setAllowGravity(true);
-        body.setVelocityY(-465);
+        body.setVelocityY(-GAME_CONFIG.movement.jumpVelocity);
         this.standingOnOneWay = false;
         this.standingOnBridge = false;
         this.jumpBufferUntil = 0;
@@ -449,7 +450,9 @@ export class Player {
     // Jump from ground (or buffered jump on touchdown)
     if (grounded && !this.sliding && !this.crouching && !aimDown && now <= this.jumpBufferUntil) {
       body.setAllowGravity(true);
-      body.setVelocityY(this.onHoverbike ? -515 : -465);
+      body.setVelocityY(
+        this.onHoverbike ? -GAME_CONFIG.movement.hoverbikeJumpVelocity : -GAME_CONFIG.movement.jumpVelocity,
+      );
       this.standingOnOneWay = false;
       this.standingOnBridge = false;
       this.jumpBufferUntil = 0;
@@ -458,7 +461,8 @@ export class Player {
 
     // Horizontal locomotion (Hoverbike high-speed cruise vs on-foot)
     if (this.onHoverbike) {
-      const bikeVx = hDir > 0 ? 380 : hDir < 0 ? 135 : 285;
+      const cruise = GAME_CONFIG.movement.hoverbikeCruiseSpeed;
+      const bikeVx = hDir > 0 ? cruise + 95 : hDir < 0 ? Math.max(90, cruise - 150) : cruise;
       body.setVelocityX(bikeVx + windForceX * 0.3);
       if (hDir >= 0) this.facing = 1;
       this.bikeExhaustTimer -= dt;
@@ -467,7 +471,11 @@ export class Player {
         this.spawnHoverbikeExhaust();
       }
     } else if (this.sliding) {
-      const progress = Phaser.Math.Clamp(1 - (this.slideUntil - now) / 420, 0, 1);
+      const progress = Phaser.Math.Clamp(
+        1 - (this.slideUntil - now) / GAME_CONFIG.movement.slideDurationMs,
+        0,
+        1,
+      );
       const slideSpeed = 365 - progress * 85;
       body.setVelocityX(this.slideDir * slideSpeed + windForceX * 0.35);
 
@@ -477,7 +485,7 @@ export class Player {
         this.spawnSlideDust();
       }
     } else {
-      const targetVx = aimLock || this.crouching ? 0 : hDir * 220;
+      const targetVx = aimLock || this.crouching ? 0 : hDir * GAME_CONFIG.movement.runSpeed;
       if (frictionMult < 0.5 && grounded) {
         const accel = hDir !== 0 ? 520 : 210;
         const diff = targetVx - body.velocity.x;
@@ -627,12 +635,8 @@ export class Player {
     const bombPressed = this.keys.b.isDown || this.keys.q.isDown || this.keys.e.isDown || gp.bomb || retro.bomb;
     const bombJustPressed = bombPressed && !this.prevBombPressed;
     this.prevBombPressed = bombPressed;
-    if (bombJustPressed && this.bombs > 0 && now - this.lastBombAt >= 360) {
-      this.bombs -= 1;
-      this.lastBombAt = now;
-      this.projectiles.spawnPlayerBomb(shoulderX + this.facing * 14, shoulderY - 6, this.facing, this.aimAngleDeg);
-      soundManager.bombThrow();
-      retroController.setBombCount(this.bombs);
+    if (bombJustPressed) {
+      this.triggerBomb();
     }
 
     // Firing (faster cooldown at higher weapon levels)
@@ -762,6 +766,18 @@ export class Player {
     }
   }
 
+  public triggerBomb(): void {
+    const now = this.scene.time.now;
+    if (!this.alive || this.bombs <= 0 || now - this.lastBombAt < GAME_CONFIG.movement.bombCooldownMs) return;
+    const shoulderY = this.sliding ? this.sprite.y - 30 : this.crouching ? this.sprite.y - 26 : this.sprite.y - 38;
+    const shoulderX = this.sprite.x + this.facing * (this.sliding ? 12 : 4);
+    this.bombs -= 1;
+    this.lastBombAt = now;
+    this.projectiles.spawnPlayerBomb(shoulderX + this.facing * 14, shoulderY - 6, this.facing, this.aimAngleDeg);
+    soundManager.bombThrow();
+    retroController.setBombCount(this.bombs);
+  }
+
   public grantInvuln(ms: number): void {
     this.invulnUntil = this.scene.time.now + ms;
   }
@@ -780,7 +796,7 @@ export class Player {
     body.reset(safeX, targetY);
     body.setAllowGravity(true);
     body.setVelocity(0, 0);
-    this.grantInvuln(5000);
+    this.grantInvuln(GAME_CONFIG.player.pitfallRespawnInvulnMs);
   }
 
   public getSnapshot(): PlayerSnapshot {

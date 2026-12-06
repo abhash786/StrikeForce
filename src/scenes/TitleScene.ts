@@ -1,13 +1,14 @@
 import Phaser from 'phaser';
 import { STAGES } from '../data/stages';
 import { soundManager } from '../audio/SoundManager';
-import { setTouchControls, saveProgress, TOTAL_STAGES } from '../platform';
+import { getSafeAreaInsets, requestImmersiveFullscreen, setTouchControls, saveProgress, TOTAL_STAGES } from '../platform';
 import { sharedProgress } from './BootScene';
 import { DIFFICULTY_MODES, DifficultyMode, ThemeId } from '../types';
 import { normalizeThemeId, VISUAL_THEMES } from '../data/themes';
 import { ensureThemeStageTextures } from '../graphics/PixelAtlas';
 import { ThemeModal } from '../ui/ThemeModal';
 import { gamepadManager } from '../input/GamepadManager';
+import { GAME_CONFIG } from '../gameConfig';
 
 export class TitleScene extends Phaser.Scene {
   private farBg!: Phaser.GameObjects.TileSprite;
@@ -25,8 +26,8 @@ export class TitleScene extends Phaser.Scene {
   private stageModalAct = 0; // 0..4 for compact paged view
   private themeModal: ThemeModal | null = null;
   private muteLabel!: Phaser.GameObjects.Text;
-  private selectedMode: DifficultyMode = 'normal';
-  private activeTheme: ThemeId = 'neon_cyber';
+  private selectedMode: DifficultyMode = GAME_CONFIG.progression.defaultDifficulty;
+  private activeTheme: ThemeId = GAME_CONFIG.progression.defaultTheme;
   private starting = false;
   private resizeHandler?: () => void;
 
@@ -39,17 +40,24 @@ export class TitleScene extends Phaser.Scene {
     this.stageModal = null;
     this.themeModal = null;
     this.weatherParticles = [];
-    this.selectedMode = sharedProgress.difficulty ?? 'normal';
+    this.selectedMode = sharedProgress.difficulty ?? GAME_CONFIG.progression.defaultDifficulty;
     this.activeTheme = normalizeThemeId(sharedProgress.theme);
-    const highest = this.getHighestUnlockedStage();
-    this.stageModalAct = Math.floor((highest - 1) / 5);
+    const progStage = this.getProgressionStage();
+    this.stageModalAct = Math.floor((progStage - 1) / 5);
+  }
+
+  private getProgressionStage(): number {
+    return Math.min(
+      TOTAL_STAGES,
+      Math.max(
+        GAME_CONFIG.progression.defaultStartStage,
+        sharedProgress.highestUnlockedStage ?? sharedProgress.unlockedStage ?? GAME_CONFIG.progression.defaultStartStage,
+      ),
+    );
   }
 
   private getHighestUnlockedStage(): number {
-    return Math.min(
-      TOTAL_STAGES,
-      Math.max(1, sharedProgress.highestUnlockedStage ?? sharedProgress.unlockedStage ?? 1),
-    );
+    return GAME_CONFIG.progression.lockForwardStages ? this.getProgressionStage() : TOTAL_STAGES;
   }
 
   public refreshProgressUI(): void {
@@ -101,21 +109,23 @@ export class TitleScene extends Phaser.Scene {
 
     this.rebuildWeatherParticles();
 
+    const groundH = h < 480 ? 40 : 54;
     const groundTex = `tile_ground_1${suf}`;
     this.groundStrip = this.add
-      .tileSprite(0, h - 54, w, 54, groundTex)
+      .tileSprite(0, h - groundH, w, groundH, groundTex)
       .setOrigin(0, 0)
       .setDepth(5);
 
+    const insets = getSafeAreaInsets();
     this.hero = this.add
-      .image(Math.max(76, w * 0.14), h - 54, `hero_base${suf}`)
+      .image(Math.max(76 + insets.left, w * 0.14), h - groundH, `hero_base${suf}`)
       .setOrigin(0.5, 1)
-      .setScale(0.32)
+      .setScale(h < 480 ? 0.28 : 0.32)
       .setDepth(6);
     this.heroGun = this.add
-      .image(this.hero.x + 6, this.hero.y - 50, `hero_rifle${suf}`)
+      .image(this.hero.x + 6, this.hero.y - (h < 480 ? 44 : 50), `hero_rifle${suf}`)
       .setOrigin(0.28, 0.5)
-      .setScale(0.22)
+      .setScale(h < 480 ? 0.19 : 0.22)
       .setDepth(7);
 
     this.uiLayer = this.add.container(0, 0).setDepth(20);
@@ -289,7 +299,8 @@ export class TitleScene extends Phaser.Scene {
     });
 
     const bob = Math.sin(_time * 0.004) * 2;
-    this.heroGun.y = this.hero.y - 50 + bob;
+    const gunOffY = this.scale.height < 480 ? 44 : 50;
+    this.heroGun.y = this.hero.y - gunOffY + bob;
 
     gamepadManager.update();
     const gpMenu = gamepadManager.getMenu();
@@ -326,15 +337,19 @@ export class TitleScene extends Phaser.Scene {
     const w = this.scale.width;
     const h = this.scale.height;
     const bgScale = h / 1024;
+    const groundH = h < 480 ? 40 : 54;
+    const insets = getSafeAreaInsets();
     this.farBg.setSize(Math.ceil(w / bgScale) + 4, 1024).setScale(bgScale);
     this.themeMidBg.setSize(Math.ceil(w / bgScale) + 4, 1024).setScale(bgScale);
     this.skyGlow.setPosition(w / 2, h * 0.25).setSize(w * 1.4, h * 0.55);
     this.skyOrbPrimary.setPosition(w * 0.78, h * 0.22);
     this.skyOrbSecondary.setPosition(w * 0.68, h * 0.28);
     this.bgDimmer.setPosition(w / 2, h / 2).setSize(w * 2, h * 2);
-    this.groundStrip.setPosition(0, h - 54).setSize(w, 54);
-    this.hero.setPosition(Math.max(76, w * 0.14), h - 54);
-    this.heroGun.setPosition(this.hero.x + 6, this.hero.y - 50);
+    this.groundStrip.setPosition(0, h - groundH).setSize(w, groundH);
+    this.hero.setPosition(Math.max(76 + insets.left, w * 0.14), h - groundH).setScale(h < 480 ? 0.28 : 0.32);
+    this.heroGun
+      .setPosition(this.hero.x + 6, this.hero.y - (h < 480 ? 44 : 50))
+      .setScale(h < 480 ? 0.19 : 0.22);
     this.buildTitleUI();
     if (this.stageModal) {
       this.stageModal.destroy();
@@ -372,45 +387,53 @@ export class TitleScene extends Phaser.Scene {
     const shortMobile = h < 480;
     const theme = VISUAL_THEMES[this.activeTheme];
     const highestUnlocked = this.getHighestUnlockedStage();
+    const insets = getSafeAreaInsets();
+    const padTop = Math.max(shortMobile ? 8 : 16, Math.round(insets.top) + 4);
+    const padLeft = Math.max(compact ? 12 : 20, Math.round(insets.left) + 8);
+    const padRight = Math.max(compact ? 12 : 20, Math.round(insets.right) + 8);
 
     const hiText = this.add
-      .text(20, 18, `HIGH SCORE ${String(sharedProgress.highScore).padStart(6, '0')}`, {
+      .text(padLeft, padTop, `HIGH SCORE ${String(sharedProgress.highScore).padStart(6, '0')}`, {
         fontFamily: 'Silkscreen, monospace',
-        fontSize: compact ? '12px' : '15px',
+        fontSize: compact ? '11px' : '15px',
         fontStyle: 'bold',
         color: '#facc15',
         backgroundColor: '#09111ecc',
-        padding: { x: 10, y: 6 },
+        padding: { x: 8, y: shortMobile ? 4 : 6 },
       })
       .setDepth(21);
     this.uiLayer.add(hiText);
 
+    const muteBtnH = shortMobile ? 28 : 34;
     const muteBtn = this.makeButton(
-      w - 76,
-      32,
+      w - padRight - 56,
+      padTop + muteBtnH / 2,
       112,
-      34,
+      muteBtnH,
       soundManager.isMuted() ? 'AUDIO: OFF' : 'AUDIO: ON',
       0x1e293b,
       '#e2e8f0',
       () => this.toggleMute(),
-      '12px',
+      shortMobile ? '11px' : '12px',
     );
     this.muteLabel = muteBtn.label;
     this.uiLayer.add(muteBtn.container);
 
-    const panelW = Math.min(w - 32, 650);
-    const centerY = shortMobile ? h * 0.23 : h * 0.265;
-    const panelH = shortMobile ? 84 : compact ? 106 : 132;
+    const topBarBottom = padTop + Math.max(hiText.height, muteBtnH);
+    const panelW = Math.min(w - padLeft - padRight, 650);
+    const panelH = shortMobile ? 70 : compact ? 102 : 132;
+    const centerY = shortMobile
+      ? Math.max(topBarBottom + panelH / 2 + 8, h * 0.275)
+      : Math.max(topBarBottom + panelH / 2 + 10, h * 0.265);
 
     const frame = this.add
       .rectangle(w / 2, centerY, panelW, panelH, theme.hudBg, 0.9)
       .setStrokeStyle(3, theme.accent);
     this.uiLayer.add(frame);
 
-    const emblemScale = shortMobile ? 0.26 : compact ? 0.3 : 0.42;
-    const titleFontSize = shortMobile ? '24px' : compact ? '26px' : '44px';
-    const titleY = centerY - (shortMobile ? 12 : compact ? 16 : 20);
+    const emblemScale = shortMobile ? 0.22 : compact ? 0.3 : 0.42;
+    const titleFontSize = shortMobile ? '22px' : compact ? '26px' : '44px';
+    const titleY = centerY - (shortMobile ? 10 : compact ? 15 : 20);
 
     const emblemImg = this.add
       .image(0, titleY, 'strikeforce_emblem')
@@ -428,7 +451,7 @@ export class TitleScene extends Phaser.Scene {
       })
       .setOrigin(0.5);
 
-    const gap = shortMobile || compact ? 10 : 14;
+    const gap = shortMobile || compact ? 8 : 14;
     const totalRowW = emblemImg.displayWidth + gap + titleTxt.width;
     const rowLeft = w / 2 - totalRowW / 2;
     emblemImg.setX(rowLeft + emblemImg.displayWidth / 2);
@@ -437,9 +460,9 @@ export class TitleScene extends Phaser.Scene {
     this.uiLayer.add([emblemImg, titleTxt]);
 
     const subTxt = this.add
-      .text(w / 2, centerY + (shortMobile ? 20 : compact ? 24 : 32), '25-SECTOR ASSAULT // DEFEAT THE IRON SYNDICATE', {
+      .text(w / 2, centerY + (shortMobile ? 17 : compact ? 23 : 32), '25-SECTOR ASSAULT // DEFEAT THE IRON SYNDICATE', {
         fontFamily: 'Silkscreen, monospace',
-        fontSize: shortMobile || compact ? '10px' : '13px',
+        fontSize: shortMobile ? '9px' : compact ? '10px' : '13px',
         color: theme.accentHex,
         align: 'center',
         wordWrap: { width: panelW - 24 },
@@ -447,11 +470,13 @@ export class TitleScene extends Phaser.Scene {
       .setOrigin(0.5);
     this.uiLayer.add(subTxt);
 
-    const modeY = shortMobile ? h * 0.43 : h * 0.455;
+    const modeBtnH = shortMobile ? 28 : compact ? 36 : 42;
+    const modeY = shortMobile
+      ? Math.max(centerY + panelH / 2 + modeBtnH / 2 + 10, h * 0.46)
+      : h * 0.455;
     const modes: DifficultyMode[] = ['easy', 'normal', 'hard'];
     const modeGap = compact ? 8 : 12;
     const modeBtnW = Math.min(168, Math.floor((panelW - modeGap * 2) / 3));
-    const modeBtnH = shortMobile ? 32 : compact ? 36 : 42;
     const modeStartX = w / 2 - (modeBtnW * 3 + modeGap * 2) / 2 + modeBtnW / 2;
 
     modes.forEach((m, idx) => {
@@ -478,17 +503,26 @@ export class TitleScene extends Phaser.Scene {
       this.uiLayer.add(btn.container);
     });
 
-    const primaryLabel = highestUnlocked > 1 ? `RESUME (STAGE ${highestUnlocked})` : 'START MISSION';
-    const primaryTarget = highestUnlocked;
+    const progStage = this.getProgressionStage();
+    const primaryLabel = progStage > 1 ? `RESUME (STAGE ${progStage})` : 'START MISSION';
+    const primaryTarget = progStage;
 
     if (shortMobile && w >= 520) {
-      const btnY = h * 0.63;
+      const btnY = Math.max(modeY + modeBtnH / 2 + 26, h * 0.64);
+      const rowW = Math.min(w - padLeft - padRight, 600);
+      const bGap = 8;
+      const startW = Math.round(rowW * 0.30);
+      const rushW = Math.round(rowW * 0.22);
+      const selW = Math.round(rowW * 0.26);
+      const thmW = Math.max(88, rowW - startW - rushW - selW - bGap * 3);
+      let bx = w / 2 - (startW + rushW + selW + thmW + bGap * 3) / 2;
+
       const startBtn = this.makeButton(
-        w / 2 - 210,
+        bx + startW / 2,
         btnY,
-        180,
-        36,
-        highestUnlocked > 1 ? `RESUME STG ${highestUnlocked}` : 'START',
+        startW,
+        34,
+        progStage > 1 ? `RESUME STG ${progStage}` : 'START',
         0x0284c7,
         '#ffffff',
         () => this.launchStage(primaryTarget),
@@ -496,12 +530,13 @@ export class TitleScene extends Phaser.Scene {
       );
       startBtn.bg.setStrokeStyle(2, theme.accent);
       this.uiLayer.add(startBtn.container);
+      bx += startW + bGap;
 
       const rushBtn = this.makeButton(
-        w / 2 - 48,
+        bx + rushW / 2,
         btnY,
-        126,
-        36,
+        rushW,
+        34,
         'BOSS RUSH',
         0x991b1b,
         '#fef08a',
@@ -510,12 +545,13 @@ export class TitleScene extends Phaser.Scene {
       );
       rushBtn.bg.setStrokeStyle(2, 0xf97316);
       this.uiLayer.add(rushBtn.container);
+      bx += rushW + bGap;
 
       const selectBtn = this.makeButton(
-        w / 2 + 94,
+        bx + selW / 2,
         btnY,
-        136,
-        36,
+        selW,
+        34,
         'STAGES (1-25)',
         0x1e293b,
         '#a5f3fc',
@@ -524,12 +560,13 @@ export class TitleScene extends Phaser.Scene {
       );
       selectBtn.bg.setStrokeStyle(2, 0x38bdf8);
       this.uiLayer.add(selectBtn.container);
+      bx += selW + bGap;
 
       const themeBtn = this.makeButton(
-        w / 2 + 224,
+        bx + thmW / 2,
         btnY,
-        106,
-        36,
+        thmW,
+        34,
         'THEMES',
         theme.hudBg,
         theme.accentHex,
@@ -616,21 +653,22 @@ export class TitleScene extends Phaser.Scene {
       this.uiLayer.add(themeHint);
     }
 
+    const groundH = shortMobile ? 40 : 54;
     const controlsTxt = this.add
       .text(
         w / 2,
-        h - (shortMobile ? 62 : 70),
+        h - groundH - (shortMobile ? 16 : 18),
         compact || shortMobile
           ? 'ARROWS: AIM • SPACE: JUMP • C/K: SLIDE • B/Q: BOMB • J/X: FIRE'
           : 'WASD/ARROWS: MOVE & AIM • SPACE/A: JUMP • C/K/Y: SLIDE • B/Q/L1: BOMB • J/X/CLICK: FIRE',
         {
           fontFamily: 'Silkscreen, monospace',
-          fontSize: compact || shortMobile ? '10px' : '11px',
+          fontSize: shortMobile ? '9px' : compact ? '10px' : '11px',
           color: '#cbd5e1',
           backgroundColor: '#060d18d8',
-          padding: { x: 10, y: 5 },
+          padding: { x: 10, y: 4 },
           align: 'center',
-          wordWrap: { width: w - 24 },
+          wordWrap: { width: w - padLeft - padRight },
         },
       )
       .setOrigin(0.5);
@@ -959,6 +997,7 @@ export class TitleScene extends Phaser.Scene {
     const highest = this.getHighestUnlockedStage();
     const clamped = Math.min(highest, Math.max(1, stageNum));
     this.starting = true;
+    requestImmersiveFullscreen();
     soundManager.unlock();
     soundManager.uiClick();
     const mode = this.selectedMode;
@@ -967,10 +1006,10 @@ export class TitleScene extends Phaser.Scene {
       difficulty: mode,
       score: 0,
       lives: DIFFICULTY_MODES[mode].lives,
-      weapon: 'pulse',
-      weaponLevel: 1,
-      bombs: 1,
-      shield: false,
+      weapon: GAME_CONFIG.player.defaultWeapon,
+      weaponLevel: GAME_CONFIG.player.defaultWeaponLevel,
+      bombs: GAME_CONFIG.player.defaultBombs,
+      shield: GAME_CONFIG.player.defaultShield,
       bossRush: false,
     });
   }
@@ -978,6 +1017,7 @@ export class TitleScene extends Phaser.Scene {
   public launchBossRush(): void {
     if (this.starting) return;
     this.starting = true;
+    requestImmersiveFullscreen();
     soundManager.unlock();
     soundManager.uiClick();
     const mode = this.selectedMode;
@@ -986,10 +1026,10 @@ export class TitleScene extends Phaser.Scene {
       difficulty: mode,
       score: 0,
       lives: DIFFICULTY_MODES[mode].lives,
-      weapon: 'pulse',
-      weaponLevel: 1,
-      bombs: 2,
-      shield: false,
+      weapon: GAME_CONFIG.player.defaultWeapon,
+      weaponLevel: GAME_CONFIG.player.defaultWeaponLevel,
+      bombs: GAME_CONFIG.player.bossRushStartingBombs,
+      shield: GAME_CONFIG.player.defaultShield,
       bossRush: true,
     });
   }

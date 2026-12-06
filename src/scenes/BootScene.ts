@@ -4,15 +4,16 @@ import { loadProgress } from '../platform';
 import { soundManager } from '../audio/SoundManager';
 import { SaveProgress, ThemeId } from '../types';
 import { THEME_ORDER } from '../data/themes';
+import { GAME_CONFIG } from '../gameConfig';
 
 export let sharedProgress: SaveProgress = {
   highScore: 0,
-  unlockedStage: 1,
-  highestUnlockedStage: 1,
+  unlockedStage: GAME_CONFIG.progression.defaultStartStage,
+  highestUnlockedStage: GAME_CONFIG.progression.defaultStartStage,
   clearedStages: [],
   muted: false,
-  difficulty: 'normal',
-  theme: 'neon_cyber',
+  difficulty: GAME_CONFIG.progression.defaultDifficulty,
+  theme: GAME_CONFIG.progression.defaultTheme,
   campaignV2: true,
 };
 
@@ -103,9 +104,10 @@ export class BootScene extends Phaser.Scene {
     this.load.image('enemy_elite_mech', 'assets/sprites/enemy_elite_mech.png');
     this.load.image('enemy_acid_mutant', 'assets/sprites/enemy_acid_mutant.png');
     this.load.image('enemy_bio_pod', 'assets/sprites/enemy_bio_pod.png');
+    this.load.image('enemy_sniper', 'assets/sprites/enemy_sniper.png');
     this.load.image('supply_pod', 'assets/sprites/supply_pod.png');
 
-    // 8 Distinct Boss Rigs
+    // Distinct Boss Rigs (including custom Stage 3 Hydro-Guardian + Weak-Point Pods)
     this.load.image('boss_1_body', 'assets/sprites/boss_1_body.png');
     this.load.image('boss_2_dragon', 'assets/sprites/boss_2_dragon.png');
     this.load.spritesheet('boss_2_dragon_fly', 'assets/sprites/boss_2_dragon_fly_8x4.png', {
@@ -113,6 +115,8 @@ export class BootScene extends Phaser.Scene {
       frameHeight: 512,
     });
     this.load.image('boss_3_body', 'assets/sprites/boss_3_body.png');
+    this.load.image('boss_3_hydro_body', 'assets/sprites/boss_3_hydro_body.png');
+    this.load.image('boss_3_hydro_pod', 'assets/sprites/boss_3_hydro_pod.png');
     this.load.image('boss_4_body', 'assets/sprites/boss_4_body.png');
     this.load.image('boss_5_body', 'assets/sprites/boss_5_body.png');
     this.load.image('boss_5_shield', 'assets/sprites/boss_5_shield.png');

@@ -17,13 +17,14 @@ import { EnemyManager } from '../entities/EnemyManager';
 import { BossManager } from '../entities/BossManager';
 import { MiniBossManager } from '../entities/MiniBoss';
 import { soundManager } from '../audio/SoundManager';
-import { saveProgress, setTouchControls } from '../platform';
+import { getSafeAreaInsets, isAnyTouchPadActive, saveProgress, setTouchControls } from '../platform';
 import { sharedProgress } from './BootScene';
 import { retroController } from '../ui/RetroController';
 import { getThemedStagePalette, normalizeThemeId, VISUAL_THEMES } from '../data/themes';
-import { ensureThemeStageTextures } from '../graphics/PixelAtlas';
+import { buildAllProceduralTextures, ensureThemeStageTextures } from '../graphics/PixelAtlas';
 import { ThemeModal } from '../ui/ThemeModal';
 import { gamepadManager } from '../input/GamepadManager';
+import { GAME_CONFIG } from '../gameConfig';
 
 interface GameInitData {
   stageId?: number;
@@ -80,6 +81,14 @@ interface BridgeRuntime {
   segments: BridgeSegmentRuntime[];
 }
 
+interface CrumblingPlatRuntime {
+  sprite: Phaser.Physics.Arcade.Image;
+  baseX: number;
+  baseY: number;
+  state: 'intact' | 'shaking' | 'collapsed';
+  timer: number;
+}
+
 export class GameScene extends Phaser.Scene {
   private stage!: StageConfig;
   private stageId = 1;
@@ -109,23 +118,28 @@ export class GameScene extends Phaser.Scene {
   private solidPlatforms!: Phaser.Physics.Arcade.StaticGroup;
   private oneWayPlatforms!: Phaser.Physics.Arcade.Group;
   private bridgePlatforms!: Phaser.Physics.Arcade.Group;
+  private barrelsGroup!: Phaser.Physics.Arcade.Group;
   private groundFillRects: Phaser.GameObjects.Rectangle[] = [];
   private themeSceneryObjects: Phaser.GameObjects.GameObject[] = [];
   private movingPlatforms: MovingPlatRuntime[] = [];
+  private crumblingPlatforms: CrumblingPlatRuntime[] = [];
+  private crumblingLookup = new Map<Phaser.Physics.Arcade.Image, CrumblingPlatRuntime>();
   private hazards: HazardRuntime[] = [];
   private landmines: LandmineRuntime[] = [];
   private bridges: BridgeRuntime[] = [];
   private bridgeSegLookup = new Map<Phaser.Physics.Arcade.Image, { bridge: BridgeRuntime; seg: BridgeSegmentRuntime }>();
   private ambientParticles: Array<{ rect: Phaser.GameObjects.Rectangle; vx: number; vy: number }> = [];
   private searchlights: Array<{ shape: Phaser.GameObjects.Triangle; baseRot: number; speed: number; amp: number }> = [];
-  private swayingVines: Array<{ rect: Phaser.GameObjects.Rectangle; baseAngle: number; speed: number }> = [];
-  private pulsingProps: Array<{ obj: Phaser.GameObjects.Rectangle; baseAlpha: number; speed: number; offset: number }> = [];
+  private swayingVines: Array<{ obj: Phaser.GameObjects.GameObject & { setRotation(r: number): unknown }; baseAngle: number; speed: number }> = [];
+  private pulsingProps: Array<{ obj: Phaser.GameObjects.GameObject & { setAlpha(a: number): unknown }; baseAlpha: number; speed: number; offset: number }> = [];
 
   private ambushTriggered = false;
   private miniBossTriggered = false;
   private hoverbikeEntered = false;
   private hoverbikeExited = false;
   private bossTriggered = false;
+  private bossWarningActive = false;
+  private bossWarningTimer = 0;
   private stageCleared = false;
   private isPaused = false;
   private isGameOver = false;
@@ -154,6 +168,13 @@ export class GameScene extends Phaser.Scene {
   private bossNameText!: Phaser.GameObjects.Text;
   private bossBarFill!: Phaser.GameObjects.Rectangle;
   private bossBarWidth = 280;
+  private bossWarningGroup!: Phaser.GameObjects.Container;
+  private bossWarningTitle!: Phaser.GameObjects.Text;
+  private bossWarningName!: Phaser.GameObjects.Text;
+  private bossWarningSub!: Phaser.GameObjects.Text;
+  private bossWarningFrame!: Phaser.GameObjects.Rectangle;
+  private bossWarningTopBar!: Phaser.GameObjects.Rectangle;
+  private bossWarningBotBar!: Phaser.GameObjects.Rectangle;
   private bannerText!: Phaser.GameObjects.Text;
   private windNoticeText!: Phaser.GameObjects.Text;
   private directHudItems: Phaser.GameObjects.GameObject[] = [];
@@ -173,24 +194,28 @@ export class GameScene extends Phaser.Scene {
   }
 
   public init(data: GameInitData): void {
-    this.stageId = Phaser.Math.Clamp(data?.stageId ?? 1, 1, STAGES.length);
+    this.stageId = Phaser.Math.Clamp(data?.stageId ?? GAME_CONFIG.progression.defaultStartStage, 1, STAGES.length);
     this.stage = STAGES[this.stageId - 1];
-    this.difficulty = data?.difficulty ?? sharedProgress.difficulty ?? 'normal';
+    this.difficulty = data?.difficulty ?? sharedProgress.difficulty ?? GAME_CONFIG.progression.defaultDifficulty;
     this.activeTheme = normalizeThemeId(sharedProgress.theme);
     this.score = data?.score ?? 0;
     this.lives = data?.lives ?? DIFFICULTY_MODES[this.difficulty].lives;
-    this.nextExtraLifeScore = Math.floor(this.score / 1000 + 1) * 1000;
-    this.initWeapon = data?.weapon ?? 'pulse';
-    this.initWeaponLevel = data?.weaponLevel ?? 1;
+    const step = GAME_CONFIG.scoring.extraLifeScoreStep;
+    this.nextExtraLifeScore = Math.floor(this.score / step + 1) * step;
+    this.initWeapon = data?.weapon ?? GAME_CONFIG.player.defaultWeapon;
+    this.initWeaponLevel = data?.weaponLevel ?? GAME_CONFIG.player.defaultWeaponLevel;
     this.bossRush = Boolean(data?.bossRush);
-    this.initBombs = data?.bombs ?? (this.bossRush ? 2 : 1);
-    this.initShield = data?.shield ?? false;
+    this.initBombs =
+      data?.bombs ?? (this.bossRush ? GAME_CONFIG.player.bossRushStartingBombs : GAME_CONFIG.player.defaultBombs);
+    this.initShield = data?.shield ?? GAME_CONFIG.player.defaultShield;
 
     this.ambushTriggered = false;
     this.miniBossTriggered = false;
     this.hoverbikeEntered = false;
     this.hoverbikeExited = false;
     this.bossTriggered = false;
+    this.bossWarningActive = false;
+    this.bossWarningTimer = 0;
     this.stageCleared = false;
     this.isPaused = false;
     this.isGameOver = false;
@@ -201,6 +226,8 @@ export class GameScene extends Phaser.Scene {
     this.groundFillRects = [];
     this.themeSceneryObjects = [];
     this.movingPlatforms = [];
+    this.crumblingPlatforms = [];
+    this.crumblingLookup.clear();
     this.hazards = [];
     this.landmines = [];
     this.bridges = [];
@@ -270,6 +297,7 @@ export class GameScene extends Phaser.Scene {
     this.solidPlatforms = this.physics.add.staticGroup();
     this.oneWayPlatforms = this.physics.add.group({ allowGravity: false, immovable: true });
     this.bridgePlatforms = this.physics.add.group({ allowGravity: false, immovable: true });
+    this.barrelsGroup = this.physics.add.group({ allowGravity: false, immovable: true });
 
     this.buildStageGeometry();
     this.buildStageEnvironment();
@@ -285,16 +313,21 @@ export class GameScene extends Phaser.Scene {
     this.player.weaponLevel = this.initWeaponLevel;
     this.player.bombs = Phaser.Math.Clamp(this.initBombs, 0, this.player.maxBombs);
     this.player.hasShield = this.initShield;
-    this.player.grantInvuln(1500);
+    this.player.grantInvuln(GAME_CONFIG.player.spawnInvulnMs);
     retroController.setBombCount(this.player.bombs);
 
     this.enemies = new EnemyManager(this, this.projectiles);
     if (this.bossRush) {
-      this.enemies.loadStageSpawns([], [], false);
+      this.enemies.loadStageSpawns([], [], false, this.stageId);
     } else {
-      this.enemies.loadStageSpawns(this.stage.enemies, this.stage.supplyPods ?? [], isVertical);
-      if (this.stage.bombPickup) {
-        const bp = this.stage.bombPickup;
+      this.enemies.loadStageSpawns(this.stage.enemies, this.stage.supplyPods ?? [], isVertical, this.stageId);
+      const pickups =
+        this.stage.bombPickups && this.stage.bombPickups.length > 0
+          ? this.stage.bombPickups
+          : this.stage.bombPickup
+            ? [this.stage.bombPickup]
+            : [];
+      pickups.forEach((bp) => {
         const pu = this.enemies.powerups.create(bp.x, bp.y, 'powerup_M') as Phaser.Physics.Arcade.Sprite;
         pu.setDepth(16);
         const body = pu.body as Phaser.Physics.Arcade.Body;
@@ -310,7 +343,7 @@ export class GameScene extends Phaser.Scene {
           repeat: -1,
           ease: 'Sine.easeInOut',
         });
-      }
+      });
     }
 
     this.miniBoss = new MiniBossManager(this, this.projectiles);
@@ -347,13 +380,23 @@ export class GameScene extends Phaser.Scene {
       this.oneWayPlatforms,
       (_playerObj, platObj) => {
         this.player.standingOnOneWay = true;
-        const mp = this.movingPlatforms.find((m) => m.sprite === platObj);
+        const img = platObj as Phaser.Physics.Arcade.Image;
+        const mp = this.movingPlatforms.find((m) => m.sprite === img);
         if (mp) {
           this.standingMovingPlat = mp;
         }
+        const cp = this.crumblingLookup.get(img);
+        if (cp && cp.state === 'intact') {
+          cp.state = 'shaking';
+          cp.timer = 0.65;
+          soundManager.bridgeCrackle();
+        }
       },
       (playerObj, platObj) => {
-        const platBody = (platObj as Phaser.Physics.Arcade.Image).body as Phaser.Physics.Arcade.Body;
+        const img = platObj as Phaser.Physics.Arcade.Image;
+        const cp = this.crumblingLookup.get(img);
+        if (cp && cp.state === 'collapsed') return false;
+        const platBody = img.body as Phaser.Physics.Arcade.Body;
         const pBody = (playerObj as Phaser.Physics.Arcade.Sprite).body as Phaser.Physics.Arcade.Body;
         const lockedArenaDeck = isVertical && this.bossTriggered && platBody.y >= 390 && platBody.y <= 410;
         if (!lockedArenaDeck && this.time.now < this.player.dropThroughUntil) return false;
@@ -365,26 +408,33 @@ export class GameScene extends Phaser.Scene {
       this.oneWayPlatforms,
       undefined,
       (enemyObj, platObj) => {
+        const img = platObj as Phaser.Physics.Arcade.Image;
+        const cp = this.crumblingLookup.get(img);
+        if (cp && cp.state === 'collapsed') return false;
         const eBody = (enemyObj as Phaser.Physics.Arcade.Sprite).body as Phaser.Physics.Arcade.Body;
-        const platBody = (platObj as Phaser.Physics.Arcade.Image).body as Phaser.Physics.Arcade.Body;
+        const platBody = img.body as Phaser.Physics.Arcade.Body;
         return eBody.velocity.y >= 0 && eBody.prev.y + eBody.height <= platBody.y + 12;
       },
     );
     this.physics.add.collider(this.enemies.powerups, this.oneWayPlatforms);
 
-    // Bomb detonation collisions (terrain, enemies, mini-boss, stage boss)
+    // Bomb detonation collisions (terrain, enemies, barrels, mini-boss, stage boss)
     const onBombImpact = (bombObj: unknown) => {
       this.detonateBomb(bombObj as Phaser.Physics.Arcade.Sprite);
     };
     this.physics.add.collider(this.projectiles.playerBombs, this.solidPlatforms, onBombImpact);
     this.physics.add.collider(this.projectiles.playerBombs, this.bridgePlatforms, onBombImpact);
     this.physics.add.overlap(this.projectiles.playerBombs, this.enemies.enemies, onBombImpact);
+    this.physics.add.overlap(this.projectiles.playerBombs, this.barrelsGroup, onBombImpact);
     this.physics.add.overlap(this.projectiles.playerBombs, this.miniBoss.hitGroup, onBombImpact);
     this.physics.add.overlap(this.projectiles.playerBombs, this.boss.hitGroup, onBombImpact);
 
     // Combat overlaps
     this.physics.add.overlap(this.projectiles.playerBullets, this.enemies.enemies, (bulletObj, enemyObj) =>
       this.onBulletHitEnemy(bulletObj as Phaser.Physics.Arcade.Sprite, enemyObj as Phaser.Physics.Arcade.Sprite),
+    );
+    this.physics.add.overlap(this.projectiles.playerBullets, this.barrelsGroup, (bulletObj, barrelObj) =>
+      this.onBulletHitBarrel(bulletObj as Phaser.Physics.Arcade.Sprite, barrelObj as Phaser.Physics.Arcade.Sprite),
     );
     this.physics.add.overlap(this.projectiles.playerBullets, this.enemies.supplyPods, (bulletObj, podObj) => {
       const b = bulletObj as Phaser.Physics.Arcade.Sprite;
@@ -422,6 +472,7 @@ export class GameScene extends Phaser.Scene {
         this.stageCleared ||
         this.isGameOver ||
         !this.miniBoss.active ||
+        this.miniBoss.dying ||
         this.miniBoss.defeated
       )
         return;
@@ -495,7 +546,7 @@ export class GameScene extends Phaser.Scene {
         const tx = seg.x + i * 32 + 16;
         const topTile = this.solidPlatforms.create(tx, seg.y + 16, groundKey) as Phaser.Physics.Arcade.Image;
         topTile.setDepth(8).refreshBody();
-        const fillRect = this.add.rectangle(tx, seg.y + 132, 32, 200, tp.groundFill).setDepth(7);
+        const fillRect = this.add.rectangle(tx, seg.y + 312, 32, 560, tp.groundFill).setDepth(7);
         this.groundFillRects.push(fillRect);
       }
 
@@ -574,6 +625,18 @@ export class GameScene extends Phaser.Scene {
       });
     });
 
+    // Shootable Explosive Hazard Barrels
+    (this.stage.barrels ?? []).forEach((bDef) => {
+      const barrel = this.barrelsGroup.create(bDef.x, bDef.y, 'prop_barrel_explosive') as Phaser.Physics.Arcade.Sprite;
+      barrel.setOrigin(0.5, 1).setDepth(13);
+      const body = barrel.body as Phaser.Physics.Arcade.Body;
+      body.setAllowGravity(false);
+      body.setImmovable(true);
+      body.setSize(22, 30, true);
+      barrel.setData('hp', 2);
+      barrel.setData('detonated', false);
+    });
+
     // Platforms (stage + arena)
     [...this.stage.platforms, ...this.stage.arenaPlatforms].forEach((p) => {
       const tiles = Math.max(2, Math.round(p.w / 32));
@@ -584,7 +647,6 @@ export class GameScene extends Phaser.Scene {
         const body = plat.body as Phaser.Physics.Arcade.Body;
         body.setAllowGravity(false);
         body.setImmovable(true);
-        // platKey is 32x16; setSize takes unscaled source pixels so scaled body matches displaySize exactly
         body.setSize(32, 16, true);
         body.checkCollision.down = false;
         body.checkCollision.left = false;
@@ -598,6 +660,26 @@ export class GameScene extends Phaser.Scene {
           speed: p.moving.speed,
           phase: 0,
         });
+      } else if (p.crumbling) {
+        const centerX = p.x + (tiles * 32) / 2;
+        const plat = this.oneWayPlatforms.create(centerX, p.y + 8, 'prop_crumbling_plat') as Phaser.Physics.Arcade.Image;
+        plat.setDisplaySize(tiles * 32, 16).setDepth(9);
+        const body = plat.body as Phaser.Physics.Arcade.Body;
+        body.setAllowGravity(false);
+        body.setImmovable(true);
+        body.setSize(32, 16, true);
+        body.checkCollision.down = false;
+        body.checkCollision.left = false;
+        body.checkCollision.right = false;
+        const rt: CrumblingPlatRuntime = {
+          sprite: plat,
+          baseX: centerX,
+          baseY: p.y + 8,
+          state: 'intact',
+          timer: 0,
+        };
+        this.crumblingPlatforms.push(rt);
+        this.crumblingLookup.set(plat, rt);
       } else {
         for (let i = 0; i < tiles; i++) {
           const tx = p.x + i * 32 + 16;
@@ -893,7 +975,27 @@ export class GameScene extends Phaser.Scene {
   private buildStageEnvironment(): void {
     const motif = this.stage.motif;
     const isVert = this.stage.direction === 'vertical';
+    const tp = getThemedStagePalette(this.stage, this.activeTheme);
 
+    const addCampfire = (x: number, y: number) => {
+      this.add.image(x, y + 2, 'prop_campfire').setOrigin(0.5, 1).setDepth(7);
+      const glow = this.add.circle(x, y - 14, 34, 0xf97316, 0.16).setDepth(6);
+      this.pulsingProps.push({ obj: glow, baseAlpha: 0.16, speed: 6.5, offset: x * 0.03 });
+    };
+
+    const addLantern = (x: number, y: number) => {
+      const lantern = this.add.image(x, y, 'prop_lantern').setOrigin(0.5, 0).setDepth(7);
+      const glow = this.add.circle(x, y + 16, 22, 0xfbbf24, 0.14).setDepth(6);
+      this.swayingVines.push({ obj: lantern, baseAngle: 0, speed: 1.8 + (x % 3) * 0.25 });
+      this.pulsingProps.push({ obj: glow, baseAlpha: 0.14, speed: 4.0, offset: (x + y) * 0.02 });
+    };
+
+    const addBanner = (x: number, y: number, tint: number) => {
+      const banner = this.add.image(x, y, 'prop_banner').setOrigin(0.5, 0).setTint(tint).setDepth(6);
+      this.swayingVines.push({ obj: banner, baseAngle: 0, speed: 2.1 + (x % 4) * 0.2 });
+    };
+
+    // Biome-specific structural atmosphere
     if (motif === 'elevator') {
       if (isVert) {
         for (let y = 120; y < this.stage.worldHeight; y += 260) {
@@ -903,17 +1005,17 @@ export class GameScene extends Phaser.Scene {
           this.pulsingProps.push({ obj: beaconR, baseAlpha: 0.65, speed: 2.4, offset: y * 0.01 });
         }
       } else {
-        for (let x = 160; x < this.stage.length; x += 280) {
-          this.add.rectangle(x, 120, 4, 340, 0x334155, 0.6).setDepth(3);
+        for (let x = 160; x < this.stage.length; x += 320) {
+          this.add.rectangle(x, 120, 4, 340, 0x334155, 0.55).setDepth(3);
           const beacon = this.add.rectangle(x, 110 + (x % 90), 8, 12, 0x22d3ee, 0.7).setDepth(4);
           this.pulsingProps.push({ obj: beacon, baseAlpha: 0.65, speed: 2.2, offset: x * 0.01 });
         }
       }
     } else if (motif === 'towers' || motif === 'fortress') {
       const span = isVert ? this.stage.worldHeight : this.stage.length;
-      for (let pos = 220; pos < span; pos += 420) {
-        const col = motif === 'fortress' ? 0xf97316 : pos % 840 === 220 ? 0x38bdf8 : 0xe879f9;
-        const bx = isVert ? (pos % 840 === 220 ? 120 : 680) : pos;
+      for (let pos = 220; pos < span; pos += 480) {
+        const col = motif === 'fortress' ? 0xf97316 : pos % 960 === 220 ? 0x38bdf8 : 0xe879f9;
+        const bx = isVert ? (pos % 960 === 220 ? 120 : 680) : pos;
         const by = isVert ? pos : 420;
         const beam = this.add
           .triangle(bx, by, 0, 0, -48, -460, 48, -460, col, 0.14)
@@ -922,32 +1024,123 @@ export class GameScene extends Phaser.Scene {
         this.searchlights.push({ shape: beam, baseRot: ((pos % 3) - 1) * 0.2, speed: 0.85, amp: 0.32 });
       }
     } else if (motif === 'storm') {
-      for (let x = 190; x < this.stage.length; x += 320) {
+      for (let x = 190; x < this.stage.length; x += 360) {
         this.add.rectangle(x, 40, 6, 120, 0x1e293b, 0.85).setDepth(3);
         const arc = this.add.rectangle(x, 102, 14, 14, 0x38bdf8, 0.72).setDepth(4);
         this.pulsingProps.push({ obj: arc, baseAlpha: 0.6, speed: 3.4, offset: x * 0.02 });
       }
     } else if (motif === 'quantum') {
-      for (let x = 200; x < this.stage.length; x += 300) {
+      for (let x = 200; x < this.stage.length; x += 340) {
         const conduit = this.add.rectangle(x, 180, 6, 360, 0xa855f7, 0.22).setDepth(3);
         this.pulsingProps.push({ obj: conduit, baseAlpha: 0.25, speed: 2.0, offset: x * 0.015 });
       }
     } else if (motif === 'jungle') {
-      for (let x = 140; x < this.stage.length; x += 220) {
-        const vine = this.add.rectangle(x, 0, 4, 96 + (x % 60), 0x15803d, 0.72).setOrigin(0.5, 0).setDepth(4);
-        this.swayingVines.push({ rect: vine, baseAngle: 0, speed: 1.2 + (x % 3) * 0.3 });
+      for (let x = 140; x < this.stage.length; x += 260) {
+        const vineCluster = this.add
+          .image(x, 0, 'prop_vines_cluster')
+          .setOrigin(0.5, 0)
+          .setScale(1 + (x % 3) * 0.18)
+          .setAlpha(0.86)
+          .setDepth(5);
+        this.swayingVines.push({ obj: vineCluster, baseAngle: 0, speed: 1.15 + (x % 3) * 0.25 });
       }
     } else if (motif === 'waterfall') {
-      for (let y = 180; y < this.stage.worldHeight; y += 300) {
-        const mist = this.add.rectangle(400, y, 680, 26, 0x67e8f9, 0.08).setDepth(3);
-        this.pulsingProps.push({ obj: mist, baseAlpha: 0.08, speed: 1.8, offset: y * 0.01 });
+      for (let y = 180; y < this.stage.worldHeight; y += 260) {
+        const mist = this.add.rectangle(400, y, 680, 28, 0xbae6fd, 0.09).setDepth(3);
+        this.pulsingProps.push({ obj: mist, baseAlpha: 0.09, speed: 1.8, offset: y * 0.01 });
+        // Shimmering vertical waterfall streams in the distance
+        const streamX = y % 520 === 180 ? 150 : 650;
+        const stream = this.add.rectangle(streamX, y, 36, 220, 0x38bdf8, 0.11).setDepth(3);
+        this.pulsingProps.push({ obj: stream, baseAlpha: 0.11, speed: 3.0, offset: y * 0.02 });
       }
     } else if (motif === 'compound') {
-      for (let x = 220; x < this.stage.length; x += 340) {
+      for (let x = 220; x < this.stage.length; x += 380) {
         const strobe = this.add.rectangle(x, 96, 16, 10, 0xef4444, 0.65).setDepth(4);
         this.pulsingProps.push({ obj: strobe, baseAlpha: 0.45, speed: 4.2, offset: x * 0.02 });
       }
     }
+
+    // Human & Organic Lived-In World Dressing along Ground Segments
+    this.stage.groundSegments.forEach((seg, segIdx) => {
+      if (seg.w < 240) return;
+      const step = 340;
+      for (let x = seg.x + 110; x < seg.x + seg.w - 90; x += step) {
+        const pick = (segIdx + Math.floor(x / step)) % 4;
+        if (motif === 'jungle') {
+          if (pick === 0) {
+            this.add.image(x, seg.y + 2, 'prop_ruin_pillar').setOrigin(0.5, 1).setAlpha(0.82).setDepth(5);
+          } else if (pick === 1) {
+            addCampfire(x, seg.y);
+            this.add.image(x + 34, seg.y + 2, 'prop_crate_wood').setOrigin(0.5, 1).setDepth(7);
+          } else if (pick === 2) {
+            this.add.image(x, seg.y + 2, 'prop_sandbags').setOrigin(0.5, 1).setDepth(7);
+          } else {
+            this.add.image(x, seg.y + 2, 'prop_signpost').setOrigin(0.5, 1).setDepth(7);
+          }
+        } else if (motif === 'highlands') {
+          if (pick === 0) {
+            this.add.image(x, seg.y + 2, 'prop_sandbags').setOrigin(0.5, 1).setDepth(7);
+          } else if (pick === 1) {
+            addCampfire(x, seg.y);
+          } else if (pick === 2) {
+            this.add.image(x, seg.y + 2, 'prop_signpost').setOrigin(0.5, 1).setDepth(7);
+            this.add.image(x + 30, seg.y + 2, 'prop_crate_wood').setOrigin(0.5, 1).setDepth(7);
+          } else {
+            this.add.image(x, seg.y + 2, 'prop_ruin_pillar').setOrigin(0.5, 1).setTint(0xd97706).setAlpha(0.75).setDepth(5);
+          }
+        } else if (motif === 'fortress' || motif === 'compound' || motif === 'foundry' || motif === 'citadel') {
+          if (pick === 0) {
+            this.add.image(x, seg.y + 2, 'prop_sandbags').setOrigin(0.5, 1).setDepth(7);
+          } else if (pick === 1) {
+            this.add.image(x, seg.y + 2, 'prop_crate_wood').setOrigin(0.5, 1).setDepth(7);
+            this.add.image(x + 26, seg.y + 2, 'prop_crate_wood').setOrigin(0.5, 1).setScale(0.82).setDepth(7);
+          } else if (pick === 2) {
+            addCampfire(x, seg.y);
+          } else {
+            this.add.image(x, seg.y + 2, 'prop_signpost').setOrigin(0.5, 1).setDepth(7);
+          }
+        } else if (motif === 'cryo') {
+          if (pick === 0 || pick === 2) {
+            this.add.image(x, seg.y + 2, 'prop_crate_wood').setOrigin(0.5, 1).setTint(0xbae6fd).setDepth(7);
+            addCampfire(x + 36, seg.y);
+          } else if (pick === 1) {
+            this.add.image(x, seg.y + 2, 'prop_sandbags').setOrigin(0.5, 1).setTint(0xe0f2fe).setDepth(7);
+          } else {
+            this.add.image(x, seg.y + 2, 'prop_signpost').setOrigin(0.5, 1).setDepth(7);
+          }
+        } else {
+          // elevator, towers, storm, skytrain, quantum, waterfall bottom dock
+          if (pick === 0) {
+            this.add.image(x, seg.y + 2, 'prop_crate_wood').setOrigin(0.5, 1).setDepth(7);
+          } else if (pick === 1) {
+            this.add.image(x, seg.y + 2, 'prop_sandbags').setOrigin(0.5, 1).setDepth(7);
+          } else if (pick === 2) {
+            this.add.image(x, seg.y + 2, 'prop_signpost').setOrigin(0.5, 1).setDepth(7);
+          } else {
+            addCampfire(x, seg.y);
+          }
+        }
+      }
+    });
+
+    // Platform Organic / Human Accents (mossy ledges, swaying lanterns, tattered banners, sniper sandbags)
+    this.stage.platforms.forEach((p, idx) => {
+      if (p.moving || p.crumbling) return;
+      if ((motif === 'jungle' || motif === 'waterfall') && idx % 2 === 0) {
+        for (let mx = p.x + 16; mx < p.x + p.w - 8; mx += 32) {
+          this.add.image(mx, p.y + 12, 'prop_moss_ledge').setOrigin(0.5, 0).setDepth(8);
+        }
+      }
+      if (idx % 3 === 1) {
+        addLantern(p.x + 16, p.y + 16);
+      }
+      if (idx % 4 === 2) {
+        addBanner(p.x + p.w - 20, p.y + 16, tp.accent);
+      }
+      if (idx % 5 === 3 && p.w >= 160) {
+        this.add.image(p.x + 32, p.y + 2, 'prop_sandbags').setOrigin(0.5, 1).setScale(0.75).setDepth(8);
+      }
+    });
   }
 
   private buildAmbientParticles(): void {
@@ -1020,8 +1213,11 @@ export class GameScene extends Phaser.Scene {
             difficulty: this.difficulty,
             score: 0,
             lives: DIFFICULTY_MODES[this.difficulty].lives,
-            weapon: 'pulse',
-            shield: false,
+            weapon: GAME_CONFIG.player.defaultWeapon,
+            weaponLevel: GAME_CONFIG.player.defaultWeaponLevel,
+            bombs: this.bossRush ? GAME_CONFIG.player.bossRushStartingBombs : GAME_CONFIG.player.defaultBombs,
+            shield: GAME_CONFIG.player.defaultShield,
+            bossRush: this.bossRush,
           });
           return;
         } else if (gpMenu.backJustPressed) {
@@ -1031,12 +1227,15 @@ export class GameScene extends Phaser.Scene {
       } else if (this.isVictory) {
         if (gpMenu.confirmJustPressed) {
           this.scene.restart({
-            stageId: 1,
+            stageId: GAME_CONFIG.progression.defaultStartStage,
             difficulty: this.difficulty,
             score: 0,
             lives: DIFFICULTY_MODES[this.difficulty].lives,
-            weapon: 'pulse',
-            shield: false,
+            weapon: GAME_CONFIG.player.defaultWeapon,
+            weaponLevel: GAME_CONFIG.player.defaultWeaponLevel,
+            bombs: this.bossRush ? GAME_CONFIG.player.bossRushStartingBombs : GAME_CONFIG.player.defaultBombs,
+            shield: GAME_CONFIG.player.defaultShield,
+            bossRush: this.bossRush,
           });
           return;
         } else if (gpMenu.backJustPressed) {
@@ -1089,15 +1288,32 @@ export class GameScene extends Phaser.Scene {
       sl.shape.setRotation(sl.baseRot + Math.sin(this.time.now * 0.001 * sl.speed) * sl.amp);
     });
     this.swayingVines.forEach((sv) => {
-      sv.rect.setRotation(sv.baseAngle + Math.sin(this.time.now * 0.0015 * sv.speed) * 0.09);
+      sv.obj.setRotation(sv.baseAngle + Math.sin(this.time.now * 0.0015 * sv.speed) * 0.09);
     });
     this.pulsingProps.forEach((pp) => {
-      pp.obj.setAlpha(pp.baseAlpha + Math.sin(this.time.now * 0.001 * pp.speed + pp.offset) * 0.14);
+      pp.obj.setAlpha(Math.max(0.03, pp.baseAlpha + Math.sin(this.time.now * 0.001 * pp.speed + pp.offset) * 0.08));
     });
 
-    // Update exploding bridges & hidden landmines
+    // Update crumbling platforms, exploding bridges & hidden landmines
+    this.updateCrumblingPlatforms(dt);
     this.updateBridges(dt);
     this.updateLandmines(dt);
+
+    // Update Incoming Boss Warning Siren & Flashing Alert Banner sequence
+    if (this.bossWarningActive) {
+      this.bossWarningTimer -= dt;
+      if (this.bossWarningGroup && this.bossWarningGroup.visible) {
+        const flash = Math.floor(this.time.now / 110) % 2 === 0;
+        this.bossWarningTitle?.setColor(flash ? '#ef4444' : '#fde047');
+        this.bossWarningFrame?.setStrokeStyle(3, flash ? 0xef4444 : 0xfacc15, 0.95);
+        this.bossWarningTopBar?.setFillStyle(flash ? 0xef4444 : 0xf59e0b, 0.92);
+        this.bossWarningBotBar?.setFillStyle(flash ? 0xef4444 : 0xf59e0b, 0.92);
+        this.bossWarningGroup.setAlpha(0.88 + Math.sin(this.time.now * 0.025) * 0.12);
+      }
+      if (this.bossWarningTimer <= 0) {
+        this.finishBossWarningAndSpawn();
+      }
+    }
 
     // Update timed hazards (steam / laser gates)
     const playerHitBounds = this.player.getHitBounds();
@@ -1130,7 +1346,7 @@ export class GameScene extends Phaser.Scene {
       }
     });
 
-    // Periodic wind gust on Stage 6
+    // Periodic wind gust on windy stages
     let windPush = 0;
     if (this.stage.windForceX !== 0) {
       this.windTimer = (this.windTimer + dt) % 6.0;
@@ -1172,7 +1388,6 @@ export class GameScene extends Phaser.Scene {
 
     if (miniBossReady && this.stage.miniBoss) {
       this.miniBossTriggered = true;
-      this.ambushTriggered = true;
       this.player.onHoverbike = false;
       const mb = this.stage.miniBoss;
       const arenaLeft = isVertical ? 0 : Math.max(0, mb.triggerX - 200);
@@ -1189,9 +1404,6 @@ export class GameScene extends Phaser.Scene {
         this.enemies.spawnPowerUp(dx, dy);
         this.showBanner('MINI-BOSS DESTROYED!', 'ADVANCE TO SECTOR BOSS', '#4ade80', 1800);
       });
-      if (this.stage.ambush) {
-        this.enemies.spawnAmbushWave(this.stage.ambush.spawns.slice(0, 2));
-      }
     } else if (
       !this.bossRush &&
       this.stage.ambush &&
@@ -1218,6 +1430,7 @@ export class GameScene extends Phaser.Scene {
     // Camera scroll / clamp (Horizontal vs Vertical Climbing)
     const visW = cam.width / this.camZoom;
     const visH = cam.height / this.camZoom;
+    const touchReserve = this.getTouchBottomReserve(this.scale.height);
     if (isVertical) {
       this.camLockedLeft = 0;
       this.camLockedRight = this.stage.length;
@@ -1231,15 +1444,20 @@ export class GameScene extends Phaser.Scene {
         cam.scrollX = (this.stage.length - cam.width) * 0.5;
       }
 
+      const vertShift = touchReserve > 0 ? Math.round((touchReserve * 0.35) / this.camZoom) : 0;
       const minScrollY = 230 - cam.height * 0.5;
-      const maxScrollY = this.stage.worldHeight - 220 - cam.height * 0.5;
+      const maxScrollY = this.stage.worldHeight - (touchReserve > 0 ? 165 : 220) - cam.height * 0.5;
       if (this.bossTriggered) {
         cam.scrollY = Phaser.Math.Linear(cam.scrollY, minScrollY, Math.min(1, dt * 6));
       } else if (this.miniBoss.active && !this.miniBoss.defeated) {
-        const targetY = Phaser.Math.Clamp(this.miniBossCenterY - cam.height * 0.5, minScrollY, maxScrollY);
+        const targetY = Phaser.Math.Clamp(this.miniBossCenterY - cam.height * 0.5 + vertShift, minScrollY, maxScrollY);
         cam.scrollY = Phaser.Math.Linear(cam.scrollY, targetY, Math.min(1, dt * 6));
       } else {
-        const desiredY = Phaser.Math.Clamp(this.player.sprite.y - cam.height * 0.55, minScrollY, maxScrollY);
+        const desiredY = Phaser.Math.Clamp(
+          this.player.sprite.y - cam.height * (touchReserve > 0 ? 0.5 : 0.55) + vertShift,
+          minScrollY,
+          maxScrollY,
+        );
         cam.scrollY = Phaser.Math.Linear(cam.scrollY, desiredY, Math.min(1, dt * 10));
       }
     } else {
@@ -1264,7 +1482,12 @@ export class GameScene extends Phaser.Scene {
         cam.scrollX = desiredScrollX;
         this.camLockedRight = this.stage.length;
       }
-      cam.scrollY = 230 - cam.height * 0.5;
+      const h = this.scale.height;
+      const targetCamCenterY =
+        touchReserve > 0
+          ? Phaser.Math.Clamp(396 - (h * 0.5 - touchReserve) / this.camZoom, 230, 336)
+          : 230;
+      cam.scrollY = targetCamCenterY - cam.height * 0.5;
     }
 
     // Update seamless parallax (horizontal & vertical)
@@ -1309,7 +1532,7 @@ export class GameScene extends Phaser.Scene {
       camRightWorld,
       this.player.sprite.x,
       this.player.sprite.y,
-      this.boss.active,
+      this.boss.active || this.bossWarningActive,
       camTopWorld,
       camBottomWorld,
     );
@@ -1346,13 +1569,59 @@ export class GameScene extends Phaser.Scene {
     this.syncWindowState();
   }
 
+  private updateCrumblingPlatforms(dt: number): void {
+    this.crumblingPlatforms.forEach((cp) => {
+      if (cp.state === 'shaking') {
+        cp.timer -= dt;
+        cp.sprite.x = cp.baseX + (Math.random() - 0.5) * 4;
+        const flash = Math.floor(this.time.now / 65) % 2 === 0;
+        cp.sprite.setTint(flash ? 0xf59e0b : 0xa8a29e).setTintMode(Phaser.TintModes.MULTIPLY);
+        if (cp.timer <= 0) {
+          cp.state = 'collapsed';
+          cp.timer = 3.5;
+          cp.sprite.setVisible(false);
+          (cp.sprite.body as Phaser.Physics.Arcade.Body).enable = false;
+          this.enemies.spawnExplosion(cp.baseX, cp.baseY, 8, 0xa8a29e);
+          soundManager.explosion(false);
+        }
+      } else if (cp.state === 'collapsed') {
+        cp.timer -= dt;
+        if (cp.timer <= 0) {
+          cp.state = 'intact';
+          cp.sprite.setPosition(cp.baseX, cp.baseY).setVisible(true).setAlpha(1);
+          cp.sprite.clearTint().setTintMode(Phaser.TintModes.MULTIPLY);
+          const body = cp.sprite.body as Phaser.Physics.Arcade.Body;
+          body.enable = true;
+          body.updateFromGameObject();
+        }
+      }
+    });
+  }
+
   private triggerBossEncounter(): void {
     this.bossTriggered = true;
-    soundManager.bossWarning();
-    soundManager.playBgm('boss', 0.96 + (this.stageId % 5) * 0.025);
-    if (!this.bossRush) {
-      this.showBanner('WARNING // BOSS DETECTED', this.stage.bossName, '#ef4444', 2400);
+    this.bossWarningActive = true;
+    this.bossWarningTimer = GAME_CONFIG.timing.bossWarningDurationSec;
+    this.projectiles.enemyBullets.clear(true, true);
+    if (this.bannerText) {
+      this.tweens.killTweensOf(this.bannerText);
+      this.bannerText.setVisible(false);
     }
+    soundManager.bossWarningSiren();
+    if (this.bossWarningGroup) {
+      this.bossWarningName?.setText(this.stage.bossName);
+      this.bossWarningSub?.setText(this.stage.bossSubtitle);
+      this.bossWarningGroup.setVisible(true).setAlpha(1);
+    }
+  }
+
+  private finishBossWarningAndSpawn(): void {
+    this.bossWarningActive = false;
+    this.bossWarningTimer = 0;
+    if (this.bossWarningGroup) {
+      this.bossWarningGroup.setVisible(false);
+    }
+    soundManager.playBgm('boss', 0.96 + (this.stageId % 5) * 0.025);
 
     const isVertical = this.stage.direction === 'vertical';
     const arenaLeft = isVertical ? 0 : this.stage.arenaX;
@@ -1366,20 +1635,95 @@ export class GameScene extends Phaser.Scene {
     this.bossBarGroup.setVisible(true);
   }
 
+  private onBulletHitBarrel(bullet: Phaser.Physics.Arcade.Sprite, barrel: Phaser.Physics.Arcade.Sprite): void {
+    if (!bullet.active || !barrel.active || barrel.getData('detonated')) return;
+    const dmg = (bullet.getData('damage') as number) || 1;
+    const hx = bullet.x;
+    const hy = bullet.y;
+    if (!bullet.getData('piercing')) {
+      bullet.destroy();
+    }
+    this.projectiles.spawnHitSparks(hx, hy, 0xfacc15, 5, false);
+    const hp = ((barrel.getData('hp') as number) || 2) - dmg;
+    barrel.setData('hp', hp);
+    if (hp <= 0) {
+      this.detonateBarrel(barrel);
+    } else {
+      barrel.setTint(0xfef08a).setTintMode(Phaser.TintModes.FILL);
+      this.time.delayedCall(75, () => {
+        if (barrel.active) barrel.clearTint().setTintMode(Phaser.TintModes.MULTIPLY);
+      });
+      soundManager.enemyHit();
+    }
+  }
+
+  private detonateBarrel(barrel: Phaser.Physics.Arcade.Sprite): void {
+    if (!barrel.active || barrel.getData('detonated')) return;
+    barrel.setData('detonated', true);
+    const bx = barrel.x;
+    const by = barrel.y - 14;
+    barrel.destroy();
+
+    const radius = 138;
+    const blastDmg = 9;
+    this.projectiles.spawnBombBlastVisual(bx, by, radius);
+    this.enemies.spawnExplosion(bx, by, 18, 0xef4444);
+    soundManager.explosion(true);
+    this.spawnFloatingText(bx, by - 18, 'BOOM!', '#f97316', '13px');
+
+    // Blast damages nearby enemies (bypassing shields!)
+    const enemies = [...this.enemies.enemies.getChildren()] as Phaser.Physics.Arcade.Sprite[];
+    enemies.forEach((e) => {
+      if (!e.active) return;
+      if (Phaser.Math.Distance.Between(bx, by, e.x, e.y - e.displayHeight * 0.4) <= radius) {
+        const ex = e.x;
+        const ey = e.y - e.displayHeight * 0.5;
+        const res = this.enemies.damageEnemy(e, blastDmg, bx, true);
+        if (res.killed) {
+          this.spawnFloatingText(ex, ey - 10, `+${res.score}`, '#fef08a');
+          this.addScore(res.score);
+        }
+      }
+    });
+
+    // Chain-detonate nearby barrels
+    const others = [...this.barrelsGroup.getChildren()] as Phaser.Physics.Arcade.Sprite[];
+    others.forEach((other) => {
+      if (!other.active || other.getData('detonated')) return;
+      if (Phaser.Math.Distance.Between(bx, by, other.x, other.y - 14) <= radius) {
+        this.time.delayedCall(95, () => this.detonateBarrel(other));
+      }
+    });
+
+    // Damage mini-boss if nearby
+    if (this.miniBoss.active && !this.miniBoss.dying && !this.miniBoss.defeated) {
+      const mt = this.miniBoss.getTargets()[0];
+      if (mt && Phaser.Math.Distance.Between(bx, by, mt.x, mt.y) <= radius + 40) {
+        this.miniBoss.damage(blastDmg);
+      }
+    }
+  }
+
   private onBulletHitEnemy(bullet: Phaser.Physics.Arcade.Sprite, enemy: Phaser.Physics.Arcade.Sprite): void {
     if (!bullet.active || !enemy.active) return;
     if (!this.projectiles.canLaserHit(bullet, enemy)) return;
     const dmg = (bullet.getData('damage') as number) || 1;
     const col = (bullet.getData('color') as number) || 0x38bdf8;
+    const piercing = Boolean(bullet.getData('piercing'));
     const hx = bullet.x;
     const hy = bullet.y;
     const ex = enemy.x;
     const ey = enemy.y - enemy.displayHeight * 0.5;
-    if (!bullet.getData('piercing')) {
+    if (!piercing) {
       bullet.destroy();
     }
+    const bypassShield = piercing || dmg >= 1.5;
+    const res = this.enemies.damageEnemy(enemy, dmg, hx, bypassShield);
+    if (res.blocked) {
+      this.projectiles.spawnHitSparks(hx, hy, 0x38bdf8, 6, false);
+      return;
+    }
     this.projectiles.spawnHitSparks(hx, hy, col, dmg >= 2 ? 7 : 5, dmg >= 2);
-    const res = this.enemies.damageEnemy(enemy, dmg);
     if (res.killed) {
       this.spawnFloatingText(ex, ey - 10, `+${res.score}`, '#fef08a');
       this.addScore(res.score);
@@ -1387,7 +1731,7 @@ export class GameScene extends Phaser.Scene {
   }
 
   private onBulletHitMiniBoss(bullet: Phaser.Physics.Arcade.Sprite): void {
-    if (!bullet.active || !this.miniBoss.active || this.miniBoss.defeated) return;
+    if (!bullet.active || !this.miniBoss.active || this.miniBoss.dying || this.miniBoss.defeated) return;
     if (!this.projectiles.canLaserHit(bullet, this.miniBoss)) return;
     const dmg = (bullet.getData('damage') as number) || 1;
     const col = (bullet.getData('color') as number) || 0x38bdf8;
@@ -1406,7 +1750,8 @@ export class GameScene extends Phaser.Scene {
     const dmg = (bullet.getData('damage') as number) || 1;
     const col = (bullet.getData('color') as number) || 0x38bdf8;
     const damageable = Boolean(part.getData('damageable'));
-    const isSubPart = Boolean(part.getData('isTurret') || part.getData('isShield'));
+    const isWeakPod = Boolean(part.getData('isWeakPod'));
+    const isSubPart = Boolean(part.getData('isTurret') || part.getData('isShield') || isWeakPod);
     const hx = bullet.x;
     const hy = bullet.y;
     const px = part.x;
@@ -1414,11 +1759,22 @@ export class GameScene extends Phaser.Scene {
     if (!bullet.getData('piercing')) {
       bullet.destroy();
     }
-    this.projectiles.spawnHitSparks(hx, hy, damageable ? col : 0x94a3b8, damageable ? 7 : 4, damageable && dmg >= 2);
-    this.boss.damagePart(part, dmg);
-    if (isSubPart && !part.active) {
-      this.spawnFloatingText(px, py - 14, '+250', '#fb923c');
-      this.addScore(250);
+    const res = this.boss.damagePart(part, dmg);
+    this.projectiles.spawnHitSparks(
+      hx,
+      hy,
+      res.crit ? 0xfacc15 : res.armored ? 0x38bdf8 : damageable ? col : 0x94a3b8,
+      res.crit ? 9 : damageable ? 7 : 4,
+      res.crit || (damageable && dmg >= 2),
+    );
+    if (res.podDestroyed) {
+      const bonus = isWeakPod ? 300 : 250;
+      this.spawnFloatingText(px, py - 18, isWeakPod ? `POD DESTROYED! +${bonus}` : `+${bonus}`, '#facc15', '12px');
+      this.addScore(bonus);
+    } else if (res.crit && Math.random() < 0.35) {
+      this.spawnFloatingText(hx, hy - 14, 'CRIT!', '#fde047', '10px');
+    } else if (res.armored && Math.random() < 0.25) {
+      this.spawnFloatingText(hx, hy - 14, 'SHIELDED', '#67e8f9', '9px');
     }
   }
 
@@ -1428,13 +1784,21 @@ export class GameScene extends Phaser.Scene {
     const by = bomb.y;
     bomb.destroy();
 
-    const blastRadius = 195;
-    const blastDamage = 14; // Heavy impact equivalent to ~10-15 bullets
+    const blastRadius = GAME_CONFIG.movement.bombBlastRadius;
+    const blastDamage = GAME_CONFIG.movement.bombBlastDamage;
     this.projectiles.spawnBombBlastVisual(bx, by, blastRadius);
     this.projectiles.clearEnemyBulletsInRadius(bx, by, blastRadius);
     soundManager.bombDetonate();
 
-    // Damage all regular enemies within blast radius
+    // Detonate any barrels inside bomb blast radius
+    const barrels = [...this.barrelsGroup.getChildren()] as Phaser.Physics.Arcade.Sprite[];
+    barrels.forEach((bar) => {
+      if (bar.active && !bar.getData('detonated') && Phaser.Math.Distance.Between(bx, by, bar.x, bar.y - 14) <= blastRadius) {
+        this.detonateBarrel(bar);
+      }
+    });
+
+    // Damage all regular enemies within blast radius (bypassing shields!)
     const enemies = [...this.enemies.enemies.getChildren()] as Phaser.Physics.Arcade.Sprite[];
     enemies.forEach((e) => {
       if (!e.active) return;
@@ -1442,7 +1806,7 @@ export class GameScene extends Phaser.Scene {
       if (dist <= blastRadius + 24) {
         const ex = e.x;
         const ey = e.y - e.displayHeight * 0.5;
-        const res = this.enemies.damageEnemy(e, blastDamage);
+        const res = this.enemies.damageEnemy(e, blastDamage, bx, true);
         if (res.killed) {
           this.spawnFloatingText(ex, ey - 10, `+${res.score}`, '#fef08a');
           this.addScore(res.score);
@@ -1451,7 +1815,7 @@ export class GameScene extends Phaser.Scene {
     });
 
     // Damage mini-boss if within blast radius
-    if (this.miniBoss.active && !this.miniBoss.defeated) {
+    if (this.miniBoss.active && !this.miniBoss.dying && !this.miniBoss.defeated) {
       const mbTargets = this.miniBoss.getTargets();
       if (mbTargets.length > 0) {
         const mt = mbTargets[0];
@@ -1488,8 +1852,10 @@ export class GameScene extends Phaser.Scene {
     const px = pu.x;
     const py = pu.y;
     pu.destroy();
-    this.spawnFloatingText(px, py - 14, '+200', '#38bdf8');
-    this.addScore(200);
+    const puPts = GAME_CONFIG.scoring.powerUpBonus;
+    const maxPts = GAME_CONFIG.scoring.maxedPickupBonus;
+    this.spawnFloatingText(px, py - 14, `+${puPts}`, '#38bdf8');
+    this.addScore(puPts);
 
     if (code === 'M') {
       soundManager.weaponUpgrade();
@@ -1498,8 +1864,8 @@ export class GameScene extends Phaser.Scene {
         retroController.setBombCount(this.player.bombs);
         this.showBanner('MEGA-BOMB ACQUIRED!', `STOCK: ${this.player.bombs}/${this.player.maxBombs} (PRESS B / Q)`, '#f97316', 1400);
       } else {
-        this.addScore(350);
-        this.showBanner('BOMBS MAXED (5/5)', '+350 BONUS SCORE', '#facc15', 1200);
+        this.addScore(maxPts);
+        this.showBanner(`BOMBS MAXED (${this.player.maxBombs}/${this.player.maxBombs})`, `+${maxPts} BONUS SCORE`, '#facc15', 1200);
       }
       return;
     }
@@ -1507,7 +1873,7 @@ export class GameScene extends Phaser.Scene {
     if (code === 'B') {
       soundManager.powerup();
       if (this.player.hasShield) {
-        this.addScore(300);
+        this.addScore(maxPts);
       }
       this.player.hasShield = true;
       this.showBanner('BARRIER ONLINE', 'ABSORBS 1 HIT', '#38bdf8', 1100);
@@ -1531,8 +1897,8 @@ export class GameScene extends Phaser.Scene {
         this.showBanner(`${meta.label} UPGRADED!`, sub, '#facc15', 1300);
       } else {
         soundManager.powerup();
-        this.addScore(350);
-        this.showBanner(`${meta.label} MAX LV.3`, '+350 OVERCHARGE BONUS', '#facc15', 1100);
+        this.addScore(maxPts);
+        this.showBanner(`${meta.label} MAX LV.3`, `+${maxPts} OVERCHARGE BONUS`, '#facc15', 1100);
       }
     } else {
       soundManager.powerup();
@@ -1614,7 +1980,7 @@ export class GameScene extends Phaser.Scene {
 
     if (!pitfall && this.player.hasShield) {
       this.player.hasShield = false;
-      this.player.grantInvuln(5000);
+      this.player.grantInvuln(GAME_CONFIG.player.postHitInvulnMs);
       this.player.playHitFeedback(true);
       soundManager.shieldHit();
       return;
@@ -1631,9 +1997,14 @@ export class GameScene extends Phaser.Scene {
       return;
     }
 
-    if (!pitfall && (this.player.weapon !== 'pulse' || this.player.weaponLevel > 1)) {
-      this.player.weapon = 'pulse';
-      this.player.weaponLevel = 1;
+    if (
+      !pitfall &&
+      GAME_CONFIG.player.loseWeaponUpgradeOnHit &&
+      (this.player.weapon !== GAME_CONFIG.player.defaultWeapon ||
+        this.player.weaponLevel > GAME_CONFIG.player.defaultWeaponLevel)
+    ) {
+      this.player.weapon = GAME_CONFIG.player.defaultWeapon;
+      this.player.weaponLevel = GAME_CONFIG.player.defaultWeaponLevel;
     }
     this.resetBridges();
 
@@ -1641,8 +2012,8 @@ export class GameScene extends Phaser.Scene {
       const spot = this.findSafeGroundSpot();
       this.player.respawnAtSafeSpot(spot.x, spot.y);
     } else {
-      // Continue normally in place where the hero was, with 5 seconds of blinking invulnerability
-      this.player.grantInvuln(5000);
+      // Continue normally in place where the hero was, with blinking invulnerability
+      this.player.grantInvuln(GAME_CONFIG.player.postHitInvulnMs);
     }
   }
 
@@ -1686,7 +2057,8 @@ export class GameScene extends Phaser.Scene {
     this.stageCleared = true;
     this.bossBarGroup.setVisible(false);
 
-    const stageBonus = 1000 + this.stageId * 500;
+    const stageBonus =
+      GAME_CONFIG.scoring.stageClearBaseBonus + this.stageId * GAME_CONFIG.scoring.stageClearPerStageBonus;
     this.addScore(stageBonus);
 
     if (!this.bossRush) {
@@ -1741,8 +2113,8 @@ export class GameScene extends Phaser.Scene {
     this.score += pts;
     let gainedLives = 0;
     while (this.score >= this.nextExtraLifeScore) {
-      this.nextExtraLifeScore += 1000;
-      this.lives = Math.min(99, this.lives + 1);
+      this.nextExtraLifeScore += GAME_CONFIG.scoring.extraLifeScoreStep;
+      this.lives = Math.min(GAME_CONFIG.scoring.maxLives, this.lives + 1);
       gainedLives += 1;
     }
     if (gainedLives > 0) {
@@ -1815,6 +2187,21 @@ export class GameScene extends Phaser.Scene {
     });
   }
 
+  private getTouchBottomReserve(h: number): number {
+    if (!isAnyTouchPadActive()) return 0;
+    const insets = getSafeAreaInsets();
+    if (retroController.isCustomActive()) {
+      return Math.min(
+        GAME_CONFIG.mobile.customPadMaxBottomReservePx,
+        Math.round(h * GAME_CONFIG.mobile.customPadBottomReserveRatio) + Math.round(insets.bottom * 0.5),
+      );
+    }
+    return Math.min(
+      GAME_CONFIG.mobile.platformPadMaxBottomReservePx,
+      Math.round(h * GAME_CONFIG.mobile.platformPadBottomReserveRatio) + Math.round(insets.bottom * 0.5),
+    );
+  }
+
   private updateCameraZoomAndLayout(): void {
     const w = this.scale.width;
     const h = this.scale.height;
@@ -1829,7 +2216,7 @@ export class GameScene extends Phaser.Scene {
     this.hudVy0 = vy0;
     this.hudRoot.setPosition(vx0, vy0).setScale(1 / zoom);
 
-    const bleed = 24;
+    const bleed = 48;
     const bgScale = (h / zoom + bleed * 2) / 1024;
     const bgTileW = Math.ceil((w / zoom + bleed * 2) / bgScale) + 4;
     this.farBg
@@ -1868,66 +2255,84 @@ export class GameScene extends Phaser.Scene {
 
     const compact = w < 640;
     const narrow = w < 460;
-    const pad = narrow ? 10 : 16;
+    const shortScreen = h < 480;
+    const insets = getSafeAreaInsets();
+    const padTop = Math.max(shortScreen ? 6 : narrow ? 10 : 14, Math.round(insets.top) + 4);
+    const padLeft = Math.max(narrow ? 8 : shortScreen ? 10 : 16, Math.round(insets.left) + 6);
+    const padRight = Math.max(narrow ? 8 : shortScreen ? 10 : 16, Math.round(insets.right) + 6);
     const theme = VISUAL_THEMES[this.activeTheme];
     const tp = getThemedStagePalette(this.stage, this.activeTheme);
 
     // Top-left plate: Score, Stage, Lives & Mode
-    const rightPlateW = narrow ? Math.max(144, Math.floor((w - pad * 3) * 0.42)) : compact ? 186 : 234;
-    const leftPlateW = narrow ? Math.max(176, w - pad * 3 - rightPlateW) : compact ? 248 : 304;
-    const leftPlateH = compact ? 68 : 78;
+    const availW = Math.max(260, w - padLeft - padRight - 12);
+    const rightPlateW = narrow
+      ? Math.max(140, Math.floor(availW * 0.42))
+      : compact
+        ? 184
+        : shortScreen
+          ? 204
+          : 234;
+    const leftPlateW = narrow
+      ? Math.max(168, availW - rightPlateW)
+      : compact
+        ? Math.min(248, availW - rightPlateW)
+        : shortScreen
+          ? 264
+          : 304;
+    const leftPlateH = shortScreen ? 52 : compact ? 66 : 78;
     const leftPlate = this.add
-      .rectangle(pad, pad, leftPlateW, leftPlateH, theme.hudBg, 0.86)
+      .rectangle(padLeft, padTop, leftPlateW, leftPlateH, theme.hudBg, 0.86)
       .setOrigin(0, 0)
       .setStrokeStyle(2, theme.hudBorder);
 
-    this.scoreText = this.add.text(pad + 10, pad + 7, `SCORE ${String(this.score).padStart(6, '0')}`, {
+    this.scoreText = this.add.text(padLeft + 10, padTop + (shortScreen ? 5 : 7), `SCORE ${String(this.score).padStart(6, '0')}`, {
       fontFamily: 'Silkscreen, monospace',
-      fontSize: narrow ? '11px' : compact ? '12px' : '15px',
+      fontSize: narrow || shortScreen ? '11px' : compact ? '12px' : '15px',
       fontStyle: 'bold',
       color: '#f8fafc',
     });
 
     const diffMeta = DIFFICULTY_MODES[this.difficulty];
     this.modeBadge = this.add
-      .text(pad + leftPlateW - 10, pad + (compact ? 8 : 10), `[${diffMeta.shortLabel}]`, {
+      .text(padLeft + leftPlateW - 10, padTop + (shortScreen ? 6 : compact ? 8 : 10), `[${diffMeta.shortLabel}]`, {
         fontFamily: 'Silkscreen, monospace',
-        fontSize: narrow ? '8px' : compact ? '9px' : '11px',
+        fontSize: narrow || shortScreen ? '8px' : compact ? '9px' : '11px',
         fontStyle: 'bold',
         color: diffMeta.hex,
       })
       .setOrigin(1, 0);
 
     const stageLabel = this.bossRush
-      ? `BOSS RUSH ${this.stageId}/8`
-      : `STG ${this.stageId}/8 ${this.stage.name}`;
-    this.stageText = this.add.text(pad + 10, pad + (compact ? 25 : 29), stageLabel, {
+      ? `BOSS RUSH ${this.stageId}/${STAGES.length}`
+      : `STG ${this.stageId}/${STAGES.length} ${this.stage.name}`;
+    this.stageText = this.add.text(padLeft + 10, padTop + (shortScreen ? 19 : compact ? 25 : 29), stageLabel, {
       fontFamily: 'Silkscreen, monospace',
-      fontSize: narrow ? '8px' : compact ? '9px' : '11px',
+      fontSize: narrow || shortScreen ? '8px' : compact ? '9px' : '11px',
       color: this.bossRush ? '#facc15' : tp.accentHex,
     });
     this.hudRoot.add([leftPlate, this.scoreText, this.modeBadge, this.stageText]);
 
-    const lifeY = pad + (compact ? 51 : 57);
-    this.lifeIconBaseScale = narrow ? 0.62 : compact ? 0.68 : 0.76;
-    this.lifeIcon = this.add.image(pad + 19, lifeY, `strikeforce_helmet${theme.heroSuffix}`).setScale(this.lifeIconBaseScale);
+    const lifeY = padTop + (shortScreen ? 39 : compact ? 51 : 57);
+    this.lifeIconBaseScale = narrow || shortScreen ? 0.58 : compact ? 0.68 : 0.76;
+    this.lifeIcon = this.add.image(padLeft + 18, lifeY, `strikeforce_helmet${theme.heroSuffix}`).setScale(this.lifeIconBaseScale);
     this.livesCountText = this.add
-      .text(pad + 34, lifeY, `LIVES: ${String(this.lives).padStart(2, '0')}`, {
+      .text(padLeft + 32, lifeY, `LIVES: ${String(this.lives).padStart(2, '0')}`, {
         fontFamily: 'Silkscreen, monospace',
-        fontSize: narrow ? '10px' : compact ? '11px' : '13px',
+        fontSize: narrow || shortScreen ? '10px' : compact ? '11px' : '13px',
         fontStyle: 'bold',
         color: this.getLivesRestColor(),
       })
       .setOrigin(0, 0.5);
 
+    const bombX = padLeft + (narrow ? 104 : shortScreen ? 122 : compact ? 126 : 148);
     this.bombsText = this.add
       .text(
-        pad + (narrow ? 106 : compact ? 126 : 148),
+        bombX,
         lifeY,
-        `BOMB:${this.player?.bombs ?? this.initBombs}/5`,
+        `BOMB:${this.player?.bombs ?? this.initBombs}/${GAME_CONFIG.player.maxBombs}`,
         {
           fontFamily: 'Silkscreen, monospace',
-          fontSize: narrow ? '9px' : compact ? '10px' : '12px',
+          fontSize: narrow || shortScreen ? '9px' : compact ? '10px' : '12px',
           fontStyle: 'bold',
           color: '#fb923c',
         },
@@ -1935,9 +2340,9 @@ export class GameScene extends Phaser.Scene {
       .setOrigin(0, 0.5);
 
     this.shieldBadge = this.add
-      .text(pad + leftPlateW - 10, lifeY, '[SHD]', {
+      .text(padLeft + leftPlateW - 10, lifeY, '[SHD]', {
         fontFamily: 'Silkscreen, monospace',
-        fontSize: narrow ? '8px' : compact ? '9px' : '10px',
+        fontSize: narrow || shortScreen ? '8px' : compact ? '9px' : '10px',
         fontStyle: 'bold',
         color: '#22d3ee',
       })
@@ -1945,22 +2350,40 @@ export class GameScene extends Phaser.Scene {
       .setVisible(this.player?.hasShield ?? false);
     this.hudRoot.add([this.lifeIcon, this.livesCountText, this.bombsText, this.shieldBadge]);
 
+    const invScale = 1 / this.camZoom;
+    const bombHitPos = this.screenToCam(bombX - 4, lifeY - 12);
+    const bombHitZone = this.add
+      .rectangle(bombHitPos.x, bombHitPos.y, 78, 24, 0x000000, 0)
+      .setOrigin(0, 0)
+      .setScale(invScale)
+      .setDepth(52)
+      .setScrollFactor(0)
+      .setInteractive({ useHandCursor: true });
+    bombHitZone.on('pointerdown', () => {
+      if (!this.isPaused && !this.isGameOver && !this.isVictory && !this.stageCleared) {
+        this.player?.triggerBomb();
+      }
+    });
+    this.directHudItems.push(bombHitZone);
+
     // Top-right plate: Active Weapon + Level + SFX + PAD + PAUSE
-    const rightX = w - pad - rightPlateW;
+    const rightX = w - padRight - rightPlateW;
     const rightPlate = this.add
-      .rectangle(rightX, pad, rightPlateW, leftPlateH, theme.hudBg, 0.86)
+      .rectangle(rightX, padTop, rightPlateW, leftPlateH, theme.hudBg, 0.86)
       .setOrigin(0, 0)
       .setStrokeStyle(2, theme.hudBorder);
     const meta = WEAPONS[this.player?.weapon ?? 'pulse'];
     const wLv = this.player?.weaponLevel ?? 1;
+    const wBadgeH = shortScreen ? 19 : 26;
+    const wBadgeY = padTop + (shortScreen ? 5 : 8);
     this.weaponBadgeBg = this.add
-      .rectangle(rightX + 10, pad + 8, rightPlateW - 20, 26, meta.color, 0.22)
+      .rectangle(rightX + 8, wBadgeY, rightPlateW - 16, wBadgeH, meta.color, 0.22)
       .setOrigin(0, 0)
       .setStrokeStyle(1, meta.color);
     this.weaponBadgeText = this.add
-      .text(rightX + rightPlateW / 2, pad + 21, `[${meta.code}] ${meta.label} LV.${wLv}`, {
+      .text(rightX + rightPlateW / 2, wBadgeY + wBadgeH / 2, `[${meta.code}] ${meta.label} LV.${wLv}`, {
         fontFamily: 'Silkscreen, monospace',
-        fontSize: narrow ? '9px' : compact ? '10px' : '12px',
+        fontSize: narrow || shortScreen ? '9px' : compact ? '10px' : '12px',
         fontStyle: 'bold',
         color: meta.hex,
       })
@@ -1968,25 +2391,26 @@ export class GameScene extends Phaser.Scene {
 
     this.hudRoot.add([rightPlate, this.weaponBadgeBg, this.weaponBadgeText]);
 
-    const btnW = Math.floor((rightPlateW - 32) / 3);
-    const invScale = 1 / this.camZoom;
+    const btnW = Math.floor((rightPlateW - 28) / 3);
+    const miniBtnH = shortScreen ? 19 : 24;
+    const miniBtnY = padTop + (shortScreen ? 28 : 40);
 
     const addMiniBtn = (idx: number, label: string, onClick: () => void): Phaser.GameObjects.Text => {
-      const bx = rightX + 10 + idx * (btnW + 6);
-      const pos = this.screenToCam(bx, pad + 40);
+      const bx = rightX + 8 + idx * (btnW + 6);
+      const pos = this.screenToCam(bx, miniBtnY);
       const bg = this.add
-        .rectangle(pos.x, pos.y, btnW, 24, 0x1e293b)
+        .rectangle(pos.x, pos.y, btnW, miniBtnH, 0x1e293b)
         .setOrigin(0, 0)
         .setScale(invScale)
         .setDepth(52)
         .setStrokeStyle(1, 0x475569)
         .setScrollFactor(0)
         .setInteractive({ useHandCursor: true });
-      const txtPos = this.screenToCam(bx + btnW / 2, pad + 52);
+      const txtPos = this.screenToCam(bx + btnW / 2, miniBtnY + miniBtnH / 2);
       const txt = this.add
         .text(txtPos.x, txtPos.y, label, {
           fontFamily: 'Silkscreen, monospace',
-          fontSize: compact ? '9px' : '10px',
+          fontSize: compact || shortScreen ? '9px' : '10px',
           color: '#e2e8f0',
         })
         .setOrigin(0.5)
@@ -2007,8 +2431,10 @@ export class GameScene extends Phaser.Scene {
     });
 
     // Top-center Boss / Mini-Boss HP Bar
-    this.bossBarWidth = compact ? Math.min(w - 40, 260) : Math.min(320, w - leftPlateW - rightPlateW - 72);
-    const bossBarY = compact ? pad + 82 : pad + 18;
+    const centerGap = w - padLeft - padRight - leftPlateW - rightPlateW - 24;
+    const stackBossBar = compact || centerGap < 180;
+    this.bossBarWidth = stackBossBar ? Math.min(w - padLeft - padRight - 24, 260) : Math.min(320, centerGap);
+    const bossBarY = stackBossBar ? padTop + leftPlateH + 8 : padTop + 14;
     this.bossBarGroup = this.add
       .container(w / 2, bossBarY)
       .setVisible((this.boss?.active && !this.boss?.defeated) || (this.miniBoss?.active && !this.miniBoss?.defeated));
@@ -2019,7 +2445,7 @@ export class GameScene extends Phaser.Scene {
     this.bossNameText = this.add
       .text(0, 0, this.stage.bossName, {
         fontFamily: 'Silkscreen, monospace',
-        fontSize: compact ? '10px' : '12px',
+        fontSize: compact || shortScreen ? '10px' : '12px',
         fontStyle: 'bold',
         color: '#fca5a5',
         backgroundColor: '#090d16cc',
@@ -2029,8 +2455,7 @@ export class GameScene extends Phaser.Scene {
     this.bossBarGroup.add([barBg, this.bossBarFill, this.bossNameText]);
     this.hudRoot.add(this.bossBarGroup);
 
-    const shortScreen = h < 480;
-    const bannerY = shortScreen ? h * 0.45 : h * 0.25;
+    const bannerY = shortScreen ? h * 0.34 : h * 0.25;
     this.bannerText = this.add
       .text(w / 2, bannerY, '', {
         fontFamily: 'Silkscreen, monospace',
@@ -2046,7 +2471,7 @@ export class GameScene extends Phaser.Scene {
     this.hudRoot.add(this.bannerText);
 
     this.windNoticeText = this.add
-      .text(w / 2, pad + (compact ? 114 : 62), '<< CROSSWIND GUST <<', {
+      .text(w / 2, stackBossBar ? padTop + leftPlateH + 40 : padTop + 56, '<< CROSSWIND GUST <<', {
         fontFamily: 'Silkscreen, monospace',
         fontSize: '11px',
         fontStyle: 'bold',
@@ -2057,6 +2482,52 @@ export class GameScene extends Phaser.Scene {
       .setOrigin(0.5)
       .setVisible(false);
     this.hudRoot.add(this.windNoticeText);
+
+    // Dedicated Flashing Incoming Boss Warning Alert Banner
+    const warnW = Math.min(w - 28, compact ? 360 : 520);
+    const warnH = compact ? 92 : 112;
+    this.bossWarningGroup = this.add.container(w / 2, h * 0.42).setVisible(this.bossWarningActive);
+    this.bossWarningFrame = this.add
+      .rectangle(0, 0, warnW, warnH, 0x09040b, 0.92)
+      .setStrokeStyle(3, 0xef4444, 0.95);
+    this.bossWarningTopBar = this.add.rectangle(0, -warnH / 2 + 5, warnW - 4, 8, 0xef4444, 0.92);
+    this.bossWarningBotBar = this.add.rectangle(0, warnH / 2 - 5, warnW - 4, 8, 0xef4444, 0.92);
+    this.bossWarningTitle = this.add
+      .text(0, -warnH * 0.24, '!! WARNING: BOSS APPROACHING !!', {
+        fontFamily: 'Silkscreen, monospace',
+        fontSize: narrow ? '11px' : compact ? '13px' : '18px',
+        fontStyle: 'bold',
+        color: '#ef4444',
+        stroke: '#020617',
+        strokeThickness: 4,
+      })
+      .setOrigin(0.5);
+    this.bossWarningName = this.add
+      .text(0, 6, this.stage.bossName, {
+        fontFamily: 'Silkscreen, monospace',
+        fontSize: narrow ? '11px' : compact ? '14px' : '20px',
+        fontStyle: 'bold',
+        color: '#ffffff',
+        stroke: '#020617',
+        strokeThickness: 4,
+      })
+      .setOrigin(0.5);
+    this.bossWarningSub = this.add
+      .text(0, warnH * 0.28, this.stage.bossSubtitle, {
+        fontFamily: 'Silkscreen, monospace',
+        fontSize: narrow ? '8px' : compact ? '9px' : '11px',
+        color: '#fde047',
+      })
+      .setOrigin(0.5);
+    this.bossWarningGroup.add([
+      this.bossWarningFrame,
+      this.bossWarningTopBar,
+      this.bossWarningBotBar,
+      this.bossWarningTitle,
+      this.bossWarningName,
+      this.bossWarningSub,
+    ]);
+    this.hudRoot.add(this.bossWarningGroup);
 
     this.hudRoot.setScrollFactor(0, 0, true);
   }
@@ -2076,7 +2547,7 @@ export class GameScene extends Phaser.Scene {
       this.livesCountText.setColor(this.getLivesRestColor());
     }
     if (this.bombsText) {
-      this.bombsText.setText(`BOMB:${this.player.bombs}/5`);
+      this.bombsText.setText(`BOMB:${this.player.bombs}/${this.player.maxBombs}`);
       this.bombsText.setColor(this.player.bombs > 0 ? '#fb923c' : '#64748b');
     }
     this.shieldBadge.setVisible(this.player.hasShield);
@@ -2295,7 +2766,9 @@ export class GameScene extends Phaser.Scene {
     };
 
     const restartLives = DIFFICULTY_MODES[this.difficulty].lives;
-    const restartBombs = this.bossRush ? 2 : 1;
+    const restartBombs = this.bossRush
+      ? GAME_CONFIG.player.bossRushStartingBombs
+      : GAME_CONFIG.player.defaultBombs;
     if (mode === 'pause') {
       addModalBtn(-42, 'RESUME', 0x0284c7, () => this.setPaused(false));
       addModalBtn(0, `THEMES (${theme.name})`, 0x1e293b, () => this.openThemesModal());
@@ -2309,10 +2782,10 @@ export class GameScene extends Phaser.Scene {
           difficulty: this.difficulty,
           score: 0,
           lives: restartLives,
-          weapon: 'pulse',
-          weaponLevel: 1,
+          weapon: GAME_CONFIG.player.defaultWeapon,
+          weaponLevel: GAME_CONFIG.player.defaultWeaponLevel,
           bombs: restartBombs,
-          shield: false,
+          shield: GAME_CONFIG.player.defaultShield,
           bossRush: this.bossRush,
         }),
       );
@@ -2324,10 +2797,10 @@ export class GameScene extends Phaser.Scene {
           difficulty: this.difficulty,
           score: 0,
           lives: restartLives,
-          weapon: 'pulse',
-          weaponLevel: 1,
+          weapon: GAME_CONFIG.player.defaultWeapon,
+          weaponLevel: GAME_CONFIG.player.defaultWeaponLevel,
           bombs: restartBombs,
-          shield: false,
+          shield: GAME_CONFIG.player.defaultShield,
           bossRush: this.bossRush,
         }),
       );
@@ -2335,14 +2808,14 @@ export class GameScene extends Phaser.Scene {
     } else {
       addModalBtn(-6, 'PLAY AGAIN', 0x0284c7, () =>
         this.scene.restart({
-          stageId: 1,
+          stageId: GAME_CONFIG.progression.defaultStartStage,
           difficulty: this.difficulty,
           score: 0,
           lives: restartLives,
-          weapon: 'pulse',
-          weaponLevel: 1,
+          weapon: GAME_CONFIG.player.defaultWeapon,
+          weaponLevel: GAME_CONFIG.player.defaultWeaponLevel,
           bombs: restartBombs,
-          shield: false,
+          shield: GAME_CONFIG.player.defaultShield,
           bossRush: this.bossRush,
         }),
       );
@@ -2414,7 +2887,10 @@ export class GameScene extends Phaser.Scene {
       (obj as Phaser.Physics.Arcade.Image).setTexture(groundKey);
     });
     this.oneWayPlatforms?.getChildren().forEach((obj) => {
-      (obj as Phaser.Physics.Arcade.Image).setTexture(platKey);
+      const img = obj as Phaser.Physics.Arcade.Image;
+      if (!this.crumblingLookup.has(img)) {
+        img.setTexture(platKey);
+      }
     });
     this.bridgePlatforms?.getChildren().forEach((obj) => {
       (obj as Phaser.Physics.Arcade.Image).setTexture(bridgeKey);
@@ -2453,6 +2929,7 @@ export class GameScene extends Phaser.Scene {
       bossRush: this.bossRush,
       miniBossActive: Boolean(this.miniBoss?.active && !this.miniBoss?.defeated),
       shield: this.player?.hasShield ?? false,
+      bossWarningActive: this.bossWarningActive,
       bossActive: this.boss?.active ?? false,
       bossName: this.boss?.bossName ?? '',
       bossHp: this.boss?.hp ?? 0,

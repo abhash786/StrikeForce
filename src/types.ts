@@ -1,3 +1,5 @@
+import { GAME_CONFIG } from './gameConfig';
+
 export type WeaponType = 'pulse' | 'rapid' | 'spread' | 'laser' | 'homing';
 
 export type PowerUpCode = 'R' | 'S' | 'L' | 'H' | 'B' | 'M';
@@ -22,7 +24,7 @@ export const DIFFICULTY_MODES: Record<DifficultyMode, DifficultyMeta> = {
     id: 'easy',
     label: 'EASY',
     shortLabel: 'EASY',
-    lives: 30,
+    lives: GAME_CONFIG.difficulty.livesByMode.easy,
     color: 0x22c55e,
     hex: '#4ade80',
   },
@@ -30,7 +32,7 @@ export const DIFFICULTY_MODES: Record<DifficultyMode, DifficultyMeta> = {
     id: 'normal',
     label: 'NORMAL',
     shortLabel: 'NORM',
-    lives: 10,
+    lives: GAME_CONFIG.difficulty.livesByMode.normal,
     color: 0x38bdf8,
     hex: '#38bdf8',
   },
@@ -38,7 +40,7 @@ export const DIFFICULTY_MODES: Record<DifficultyMode, DifficultyMeta> = {
     id: 'hard',
     label: 'HARD',
     shortLabel: 'HARD',
-    lives: 3,
+    lives: GAME_CONFIG.difficulty.livesByMode.hard,
     color: 0xef4444,
     hex: '#f87171',
   },
@@ -60,7 +62,7 @@ export const WEAPONS: Record<WeaponType, WeaponMeta> = {
     label: 'PULSE',
     color: 0x38bdf8,
     hex: '#38bdf8',
-    fireCooldownMs: 175,
+    fireCooldownMs: GAME_CONFIG.weaponCooldownMs.pulse,
   },
   rapid: {
     type: 'rapid',
@@ -68,7 +70,7 @@ export const WEAPONS: Record<WeaponType, WeaponMeta> = {
     label: 'RAPID',
     color: 0x22d3ee,
     hex: '#22d3ee',
-    fireCooldownMs: 85,
+    fireCooldownMs: GAME_CONFIG.weaponCooldownMs.rapid,
   },
   spread: {
     type: 'spread',
@@ -76,7 +78,7 @@ export const WEAPONS: Record<WeaponType, WeaponMeta> = {
     label: 'SPREAD',
     color: 0xf97316,
     hex: '#f97316',
-    fireCooldownMs: 220,
+    fireCooldownMs: GAME_CONFIG.weaponCooldownMs.spread,
   },
   laser: {
     type: 'laser',
@@ -84,7 +86,7 @@ export const WEAPONS: Record<WeaponType, WeaponMeta> = {
     label: 'LASER',
     color: 0xe879f9,
     hex: '#e879f9',
-    fireCooldownMs: 230,
+    fireCooldownMs: GAME_CONFIG.weaponCooldownMs.laser,
   },
   homing: {
     type: 'homing',
@@ -92,7 +94,7 @@ export const WEAPONS: Record<WeaponType, WeaponMeta> = {
     label: 'HOMING',
     color: 0xa3e635,
     hex: '#a3e635',
-    fireCooldownMs: 195,
+    fireCooldownMs: GAME_CONFIG.weaponCooldownMs.homing,
   },
 };
 
@@ -107,7 +109,8 @@ export type EnemyKind =
   | 'acid_mutant'
   | 'elite_mech'
   | 'bio_pod'
-  | 'mini_tank';
+  | 'mini_tank'
+  | 'sniper';
 
 export type StageMotif =
   | 'elevator'
@@ -132,7 +135,13 @@ export interface PlatformDef {
   w: number; // width in px (multiple of 32)
   oneWay?: boolean;
   icy?: boolean;
+  crumbling?: boolean;
   moving?: { dx: number; dy: number; speed: number };
+}
+
+export interface BarrelDef {
+  x: number;
+  y: number;
 }
 
 export interface HazardDef {
@@ -229,11 +238,13 @@ export interface StageConfig {
   groundSegments: Array<{ x: number; w: number; y: number }>;
   bridges?: BridgeDef[];
   landmines?: LandmineDef[];
+  barrels?: BarrelDef[];
   platforms: PlatformDef[];
   hazards: HazardDef[];
   enemies: EnemySpawnDef[];
   supplyPods?: ScriptedSupplyPodDef[];
   bombPickup?: { x: number; y: number };
+  bombPickups?: Array<{ x: number; y: number }>;
   ambush?: AmbushDef;
   miniBoss?: MiniBossDef;
   hoverbikeZone?: HoverbikeZoneDef;
@@ -269,6 +280,7 @@ export interface GameStateSnapshot {
   bossRush: boolean;
   miniBossActive: boolean;
   shield: boolean;
+  bossWarningActive?: boolean;
   bossActive: boolean;
   bossName: string;
   bossHp: number;

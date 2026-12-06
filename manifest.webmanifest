@@ -4,6 +4,7 @@
   "description": "StrikeForce — 25-sector tactical run-and-gun action game.",
   "start_url": "./index.html",
   "display": "fullscreen",
+  "display_override": ["fullscreen", "standalone"],
   "orientation": "landscape",
   "background_color": "#060913",
   "theme_color": "#060913",

@@ -77,6 +77,23 @@ export class BossManager {
   private walkerLeapTargetX = 0;
   private walkerCycleIdx = 0;
 
+  // Custom Stage 3 Hydro-Guardian Boss state (archetype 9)
+  private hydroState: 'hover' | 'telegraph_beam' | 'beam_sweep' | 'mortar_volley' | 'core_exposed' = 'hover';
+  private hydroStateTimer = 0;
+  private hydroCycleIdx = 0;
+  private hydroBeamAngle = Math.PI * 0.5;
+  private hydroBeamDir = 1;
+  private hydroBeamGfx: Phaser.GameObjects.Graphics | null = null;
+  private hydroShieldRing: Phaser.GameObjects.Arc | null = null;
+  private hydroMortars: Phaser.Physics.Arcade.Sprite[] = [];
+  private hydroLeftPod: Phaser.Physics.Arcade.Sprite | null = null;
+  private hydroRightPod: Phaser.Physics.Arcade.Sprite | null = null;
+
+  // Campaign-wide boss weak-point core exposure window (all 25 stages)
+  private coreExposed = false;
+  private coreWindowTimer = 5.5;
+  private weakCoreRing: Phaser.GameObjects.Arc | null = null;
+
   constructor(scene: Phaser.Scene, projectiles: ProjectileManager) {
     this.scene = scene;
     this.projectiles = projectiles;
@@ -84,6 +101,7 @@ export class BossManager {
   }
 
   private resolveArchetype(stageId: number, motif: StageMotif): number {
+    if (stageId === 3) return 9; // Custom Stage 3 Hydro-Guardian Boss!
     if (stageId === 25) return 8;
     if (motif === 'foundry') return 2;
     if (motif === 'cryo') return 3;
@@ -123,8 +141,10 @@ export class BossManager {
     this.arenaLeft = arenaLeft;
     this.arenaRight = arenaRight;
     this.callbacks = callbacks;
+    this.coreExposed = false;
+    this.coreWindowTimer = 5.5;
 
-    // 2x Harder HP scaling across all 25 stages (Stage 1 = 196 vs old 98, Stage 2 = 236 vs old 118, up to ~760)
+    // 2x Harder HP scaling across all 25 stages
     const hpScale = stageId === 1 ? 196 : stageId === 2 ? 236 : 160 + stageId * 24;
     this.maxHp = hpScale;
     this.hp = hpScale;
@@ -134,7 +154,38 @@ export class BossManager {
       .setDepth(21)
       .setVisible(false);
 
-    if (this.archetype === 1) {
+    // Campaign-wide glowing weak-point reticle (shows golden target ring when boss core is exposed!)
+    this.weakCoreRing = this.scene.add
+      .circle((arenaLeft + arenaRight) * 0.5, 220, 26, 0xfacc15, 0.14)
+      .setStrokeStyle(2.5, 0xfef08a, 0.9)
+      .setDepth(18)
+      .setVisible(false);
+
+    if (this.archetype === 9) {
+      // Custom Stage 3 Boss: CATARACT-03 HYDRO-GUARDIAN with 2 Destructible Shoulder Pods + Shielded Core!
+      const cx = (arenaLeft + arenaRight) * 0.5;
+      this.hydroState = 'hover';
+      this.hydroStateTimer = 0;
+      this.hydroCycleIdx = 0;
+      this.hydroBeamAngle = Math.PI * 0.5;
+      this.hydroBeamDir = 1;
+      this.attackTimer = 1.0;
+
+      this.mainBody = this.addPart(cx, 128, 'boss_3_hydro_body', hpScale, true, 0.46, 220, 195);
+      this.hydroLeftPod = this.addPart(cx - 88, 158, 'boss_3_hydro_pod', 40, true, 0.25, 190, 190);
+      this.hydroLeftPod.setData('isWeakPod', true);
+      this.hydroLeftPod.setData('podSide', -1);
+
+      this.hydroRightPod = this.addPart(cx + 88, 158, 'boss_3_hydro_pod', 40, true, 0.25, 190, 190);
+      this.hydroRightPod.setData('isWeakPod', true);
+      this.hydroRightPod.setData('podSide', 1);
+
+      this.hydroShieldRing = this.scene.add
+        .circle(cx, 134, 42, 0x22d3ee, 0.16)
+        .setStrokeStyle(3, 0x67e8f9, 0.85)
+        .setDepth(17);
+      this.hydroBeamGfx = this.scene.add.graphics().setDepth(20);
+    } else if (this.archetype === 1) {
       this.walkerState = 'patrol';
       this.walkerStateTimer = 0;
       this.walkerDir = -1;
@@ -234,18 +285,44 @@ export class BossManager {
     const centerX = (this.arenaLeft + this.arenaRight) * 0.5;
     const enraged = this.hp <= this.maxHp * 0.55;
 
-    // Global 2x-harder Boss Special 1: Arcing Demolition Bombs
-    if (this.bombSalvoTimer <= 0) {
-      const tierCooldown = Math.max(2.6, 4.4 - this.stageId * 0.06);
-      this.bombSalvoTimer = enraged ? tierCooldown * 0.78 : tierCooldown;
-      this.throwBossBombs(playerX, enraged);
+    // Campaign-wide periodic weak-point vulnerability windows for non-Stage-3 bosses
+    if (this.archetype !== 9) {
+      this.coreWindowTimer -= dt;
+      if (this.coreWindowTimer <= 0) {
+        this.coreExposed = !this.coreExposed;
+        this.coreWindowTimer = this.coreExposed ? 2.5 : enraged ? 4.8 : 5.8;
+        if (this.coreExposed) {
+          soundManager.weakPointHit();
+        }
+      }
     }
 
-    // Global 2x-harder Boss Special 2 & 3: Summon Soldiers/Drones & Deploy Mini-Tanks/Turrets
-    if (this.summonTimer <= 0) {
-      const summonCd = Math.max(3.8, 6.2 - this.stageId * 0.08);
-      this.summonTimer = enraged ? summonCd * 0.8 : summonCd;
-      this.deployReinforcements(playerX, enraged);
+    // Update glowing weak-point reticle position on mainBody when exposed
+    if (this.weakCoreRing && this.weakCoreRing.active) {
+      if (this.coreExposed) {
+        const pulse = 0.88 + Math.sin(this.elapsed * 14) * 0.16;
+        this.weakCoreRing
+          .setPosition(this.mainBody.x, this.mainBody.y)
+          .setScale(pulse)
+          .setVisible(true);
+      } else {
+        this.weakCoreRing.setVisible(false);
+      }
+    }
+
+    // Global Boss Specials (skip generic bomb/minion spam on Stage 3 so its custom multi-node kit shines!)
+    if (this.archetype !== 9) {
+      if (this.bombSalvoTimer <= 0) {
+        const tierCooldown = Math.max(2.8, 4.6 - this.stageId * 0.06);
+        this.bombSalvoTimer = enraged ? tierCooldown * 0.82 : tierCooldown;
+        this.throwBossBombs(playerX, enraged);
+      }
+
+      if (this.summonTimer <= 0) {
+        const summonCd = Math.max(4.6, 6.8 - this.stageId * 0.08);
+        this.summonTimer = enraged ? summonCd * 0.85 : summonCd;
+        this.deployReinforcements(playerX, enraged);
+      }
     }
 
     switch (this.archetype) {
@@ -272,6 +349,9 @@ export class BossManager {
         break;
       case 8:
         this.updateBoss8(dt, centerX, playerX, playerY);
+        break;
+      case 9:
+        this.updateBossHydroGuardian(dt, centerX, playerX, playerY);
         break;
     }
   }
@@ -1051,35 +1131,289 @@ export class BossManager {
     }
   }
 
-  public damagePart(part: Phaser.Physics.Arcade.Sprite, dmg: number): boolean {
-    if (!this.active || this.defeated) return false;
-    if (!part.getData('damageable')) {
-      soundManager.shieldHit();
-      return false;
+  private updateBossHydroGuardian(dt: number, centerX: number, playerX: number, playerY: number): void {
+    const boss = this.mainBody!;
+    const leftAlive = Boolean(this.hydroLeftPod && this.hydroLeftPod.active);
+    const rightAlive = Boolean(this.hydroRightPod && this.hydroRightPod.active);
+    const podsAlive = (leftAlive ? 1 : 0) + (rightAlive ? 1 : 0);
+
+    // Phase 2 triggers at <=55% HP OR as soon as both destructible shoulder pods are destroyed!
+    if ((this.hp <= this.maxHp * 0.55 || podsAlive === 0) && this.phase === 1) {
+      this.phase = 2;
+      soundManager.bossWarning();
+      this.spawnBossBurst(boss.x, boss.y, 18);
+    }
+    const enraged = this.phase === 2;
+
+    // Update arcing hydro-mortars: burst into lateral floor splash shots on hitting deck y=394
+    for (let i = this.hydroMortars.length - 1; i >= 0; i--) {
+      const m = this.hydroMortars[i];
+      if (!m.active) {
+        this.hydroMortars.splice(i, 1);
+        continue;
+      }
+      if (m.y >= 390) {
+        const mx = Phaser.Math.Clamp(m.x, this.arenaLeft + 24, this.arenaRight - 24);
+        this.spawnBossBurst(mx, 392, 8);
+        soundManager.explosion(false);
+        this.projectiles.spawnEnemyBullet(mx - 12, 382, -195, -55, 'proj_enemy', 140);
+        this.projectiles.spawnEnemyBullet(mx + 12, 382, 195, -55, 'proj_enemy', 140);
+        m.destroy();
+        this.hydroMortars.splice(i, 1);
+      }
     }
 
-    part.setTint(0xffffff).setTintMode(Phaser.TintModes.FILL);
-    part.setData('flashUntil', this.scene.time.now + 70);
-    soundManager.enemyHit();
+    if (this.hydroBeamGfx) {
+      this.hydroBeamGfx.clear();
+    }
 
-    if (part.getData('isTurret') || part.getData('isShield')) {
+    // Core is exposed during core_exposed window OR permanently vulnerable in Phase 2 when not firing beam
+    this.coreExposed = this.hydroState === 'core_exposed' || (podsAlive === 0 && this.hydroState !== 'beam_sweep');
+
+    if (this.hydroState === 'hover') {
+      const driftSpeed = enraged ? 1.45 : 1.05;
+      const targetX = centerX + Math.sin(this.elapsed * driftSpeed) * 185;
+      const targetY = 128 + Math.cos(this.elapsed * 2.1) * 18;
+      boss.x = Phaser.Math.Linear(boss.x, targetX, Math.min(1, dt * 5));
+      boss.y = Phaser.Math.Linear(boss.y, targetY, Math.min(1, dt * 5));
+
+      if (this.attackTimer <= 0) {
+        const step = this.hydroCycleIdx % 3;
+        this.hydroCycleIdx++;
+        if (step === 0) {
+          // Attack 1: Sweeping Hydro-Plasma Beam
+          this.hydroState = 'telegraph_beam';
+          this.hydroStateTimer = enraged ? 0.65 : 0.8;
+          this.hydroBeamDir = playerX >= boss.x ? -1 : 1;
+          this.hydroBeamAngle = this.hydroBeamDir > 0 ? Math.PI * 0.24 : Math.PI * 0.76;
+          soundManager.sniperLock();
+        } else if (step === 1) {
+          // Attack 2: Aimed Hydro-Mortar Volley from surviving shoulder pods (or core in Phase 2)
+          this.hydroState = 'mortar_volley';
+          this.hydroStateTimer = 0.55;
+          const sources: Array<{ x: number; y: number }> = [];
+          if (leftAlive && this.hydroLeftPod) sources.push({ x: this.hydroLeftPod.x, y: this.hydroLeftPod.y + 18 });
+          if (rightAlive && this.hydroRightPod) sources.push({ x: this.hydroRightPod.x, y: this.hydroRightPod.y + 18 });
+          if (sources.length === 0) sources.push({ x: boss.x, y: boss.y + 20 });
+
+          sources.forEach((src) => {
+            const count = enraged ? 2 : 1;
+            for (let k = 0; k < count; k++) {
+              const targetXOff = playerX + (k === 0 ? 0 : (Math.random() > 0.5 ? 110 : -110));
+              const vx = Phaser.Math.Clamp((targetXOff - src.x) * 0.72, -260, 260);
+              const shell = this.projectiles.spawnEnemyBullet(src.x, src.y, vx, -195 - k * 35, 'proj_boss_bomb', 420);
+              this.hydroMortars.push(shell);
+            }
+          });
+          soundManager.bossBomb();
+        } else {
+          // Attack 3: Twin Pod Turbine Crossfire
+          const ang = Math.atan2(playerY - 24 - boss.y, playerX - boss.x);
+          const spd = enraged ? 315 : 270;
+          if (leftAlive && this.hydroLeftPod) {
+            [-0.14, 0.14].forEach((off) => {
+              this.projectiles.spawnEnemyBullet(
+                this.hydroLeftPod!.x,
+                this.hydroLeftPod!.y + 22,
+                Math.cos(ang + off) * spd,
+                Math.sin(ang + off) * spd,
+                'proj_enemy_big',
+              );
+            });
+          }
+          if (rightAlive && this.hydroRightPod) {
+            [-0.14, 0.14].forEach((off) => {
+              this.projectiles.spawnEnemyBullet(
+                this.hydroRightPod!.x,
+                this.hydroRightPod!.y + 22,
+                Math.cos(ang + off) * spd,
+                Math.sin(ang + off) * spd,
+                'proj_enemy_big',
+              );
+            });
+          }
+          if (podsAlive === 0) {
+            [-0.26, -0.13, 0, 0.13, 0.26].forEach((off) => {
+              this.projectiles.spawnEnemyBullet(
+                boss.x,
+                boss.y + 18,
+                Math.cos(ang + off) * spd,
+                Math.sin(ang + off) * spd,
+                'proj_enemy_big',
+              );
+            });
+          }
+          soundManager.shoot('laser');
+          this.attackTimer = enraged ? 0.9 : 1.15;
+        }
+      }
+    } else if (this.hydroState === 'telegraph_beam') {
+      // Lock near top center and show converging laser telegraph sightline
+      boss.x = Phaser.Math.Linear(boss.x, centerX, Math.min(1, dt * 6));
+      boss.y = Phaser.Math.Linear(boss.y, 122, Math.min(1, dt * 6));
+      this.hydroStateTimer -= dt;
+      if (this.hydroBeamGfx) {
+        const blink = Math.floor(this.scene.time.now / 60) % 2 === 0;
+        const ox = boss.x;
+        const oy = boss.y + 10;
+        const ex = ox + Math.cos(this.hydroBeamAngle) * 520;
+        const ey = oy + Math.sin(this.hydroBeamAngle) * 520;
+        this.hydroBeamGfx.lineStyle(blink ? 4 : 2, blink ? 0xfef08a : 0xef4444, 0.85);
+        this.hydroBeamGfx.beginPath();
+        this.hydroBeamGfx.moveTo(ox, oy);
+        this.hydroBeamGfx.lineTo(ex, ey);
+        this.hydroBeamGfx.strokePath();
+      }
+      if (this.hydroStateTimer <= 0) {
+        this.hydroState = 'beam_sweep';
+        this.hydroStateTimer = enraged ? 1.45 : 1.6;
+        soundManager.beamSweep();
+      }
+    } else if (this.hydroState === 'beam_sweep') {
+      const total = enraged ? 1.45 : 1.6;
+      const sweepRate = (Math.PI * 0.52) / total;
+      this.hydroBeamAngle += this.hydroBeamDir * sweepRate * dt;
+      this.hydroStateTimer -= dt;
+
+      if (this.hydroBeamGfx) {
+        const ox = boss.x;
+        const oy = boss.y + 10;
+        const ex = ox + Math.cos(this.hydroBeamAngle) * 520;
+        const ey = oy + Math.sin(this.hydroBeamAngle) * 520;
+        // Outer cyan hydro-plasma aura
+        this.hydroBeamGfx.lineStyle(18, 0x22d3ee, 0.42);
+        this.hydroBeamGfx.beginPath();
+        this.hydroBeamGfx.moveTo(ox, oy);
+        this.hydroBeamGfx.lineTo(ex, ey);
+        this.hydroBeamGfx.strokePath();
+        // Inner bright white-gold core beam
+        this.hydroBeamGfx.lineStyle(7, 0xfef08a, 0.95);
+        this.hydroBeamGfx.beginPath();
+        this.hydroBeamGfx.moveTo(ox, oy);
+        this.hydroBeamGfx.lineTo(ex, ey);
+        this.hydroBeamGfx.strokePath();
+      }
+
+      if (this.hydroStateTimer <= 0) {
+        // After beam sweep, core overheats and drops its shield for a high-reward vulnerability window!
+        this.hydroState = 'core_exposed';
+        this.hydroStateTimer = enraged ? 2.1 : 2.5;
+        soundManager.weakPointHit();
+      }
+    } else if (this.hydroState === 'mortar_volley') {
+      this.hydroStateTimer -= dt;
+      if (this.hydroStateTimer <= 0) {
+        this.hydroState = 'hover';
+        this.attackTimer = enraged ? 0.85 : 1.1;
+      }
+    } else if (this.hydroState === 'core_exposed') {
+      // Lower slightly and vent steam/sparks while glowing core takes 2x CRIT damage!
+      boss.y = Phaser.Math.Linear(boss.y, 174, Math.min(1, dt * 4.5));
+      boss.x = centerX + Math.sin(this.elapsed * 22) * 3;
+      this.hydroStateTimer -= dt;
+      if (this.hydroStateTimer <= 0) {
+        this.hydroState = 'hover';
+        this.attackTimer = enraged ? 0.75 : 1.0;
+      }
+    }
+
+    // Sync Shoulder Weak-Point Pods to main body wings
+    if (this.hydroLeftPod && this.hydroLeftPod.active) {
+      this.hydroLeftPod.setPosition(boss.x - 86, boss.y + 30 + Math.sin(this.elapsed * 5) * 3);
+    }
+    if (this.hydroRightPod && this.hydroRightPod.active) {
+      this.hydroRightPod.setPosition(boss.x + 86, boss.y + 30 + Math.cos(this.elapsed * 5) * 3);
+    }
+
+    // Sync cyan energy barrier ring when shielded vs golden exposed reticle
+    if (this.hydroShieldRing && this.hydroShieldRing.active) {
+      const shielded = podsAlive > 0 && !this.coreExposed;
+      this.hydroShieldRing
+        .setPosition(boss.x, boss.y + 4)
+        .setScale(1 + Math.sin(this.elapsed * 8) * 0.06)
+        .setVisible(shielded);
+    }
+  }
+
+  public damagePart(
+    part: Phaser.Physics.Arcade.Sprite,
+    dmg: number,
+  ): { defeated: boolean; crit: boolean; armored: boolean; podDestroyed: boolean } {
+    if (!this.active || this.defeated) {
+      return { defeated: false, crit: false, armored: false, podDestroyed: false };
+    }
+    if (!part.getData('damageable')) {
+      soundManager.shieldHit();
+      return { defeated: false, crit: false, armored: true, podDestroyed: false };
+    }
+
+    let crit = false;
+    let armored = false;
+    let podDestroyed = false;
+
+    if (part.getData('isWeakPod')) {
+      // Destructible Stage 3 shoulder weak-point pod: takes 1.25x damage + huge bonus when destroyed!
+      const dealt = dmg * 1.25;
+      const pHp = ((part.getData('partHp') as number) || 1) - dealt;
+      part.setData('partHp', pHp);
+      part.setTint(0xfef08a).setTintMode(Phaser.TintModes.FILL);
+      part.setData('flashUntil', this.scene.time.now + 75);
+      this.hp = Math.max(0, this.hp - dealt * 0.85);
+      crit = true;
+      soundManager.weakPointHit();
+      if (pHp <= 0) {
+        podDestroyed = true;
+        this.hp = Math.max(0, this.hp - 18); // Structural shock bonus!
+        this.spawnBossBurst(part.x, part.y, 18);
+        soundManager.explosion(true);
+        part.destroy();
+      }
+    } else if (part.getData('isTurret') || part.getData('isShield')) {
+      part.setTint(0xffffff).setTintMode(Phaser.TintModes.FILL);
+      part.setData('flashUntil', this.scene.time.now + 70);
+      soundManager.enemyHit();
       const pHp = ((part.getData('partHp') as number) || 1) - dmg;
       part.setData('partHp', pHp);
       this.hp = Math.max(0, this.hp - dmg * 0.5);
       if (pHp <= 0) {
+        podDestroyed = true;
         this.spawnBossBurst(part.x, part.y, 12);
         soundManager.explosion(true);
         part.destroy();
       }
     } else {
-      this.hp = Math.max(0, this.hp - dmg);
+      // Main body hit: check if Stage 3 core is shielded OR if campaign-wide weak-point core is EXPOSED!
+      const stage3Shielded =
+        this.archetype === 9 &&
+        !this.coreExposed &&
+        Boolean((this.hydroLeftPod && this.hydroLeftPod.active) || (this.hydroRightPod && this.hydroRightPod.active));
+
+      if (stage3Shielded) {
+        armored = true;
+        this.hp = Math.max(0, this.hp - dmg * 0.45);
+        part.setTint(0x38bdf8).setTintMode(Phaser.TintModes.MULTIPLY);
+        part.setData('flashUntil', this.scene.time.now + 65);
+        soundManager.shieldHit();
+      } else if (this.coreExposed) {
+        crit = true;
+        const mult = this.archetype === 9 ? 2.0 : 1.75;
+        this.hp = Math.max(0, this.hp - dmg * mult);
+        part.setTint(0xfef08a).setTintMode(Phaser.TintModes.FILL);
+        part.setData('flashUntil', this.scene.time.now + 75);
+        soundManager.weakPointHit();
+      } else {
+        this.hp = Math.max(0, this.hp - dmg);
+        part.setTint(0xffffff).setTintMode(Phaser.TintModes.FILL);
+        part.setData('flashUntil', this.scene.time.now + 70);
+        soundManager.enemyHit();
+      }
     }
 
     if (this.hp <= 0 && !this.defeated) {
       this.triggerDefeatSequence();
-      return true;
+      return { defeated: true, crit, armored, podDestroyed };
     }
-    return false;
+    return { defeated: false, crit, armored, podDestroyed };
   }
 
   private spawnBossBurst(x: number, y: number, count: number): void {
@@ -1100,7 +1434,13 @@ export class BossManager {
 
   private triggerDefeatSequence(): void {
     this.defeated = true;
+    this.coreExposed = false;
     if (this.telegraphRect) this.telegraphRect.setVisible(false);
+    if (this.weakCoreRing) this.weakCoreRing.setVisible(false);
+    if (this.hydroShieldRing) this.hydroShieldRing.setVisible(false);
+    if (this.hydroBeamGfx) this.hydroBeamGfx.clear();
+    this.hydroMortars.forEach((m) => m.active && m.destroy());
+    this.hydroMortars = [];
     if (this.dragonSwoopWarning) this.dragonSwoopWarning.setVisible(false);
     if (this.dragonMouthGlow) this.dragonMouthGlow.setVisible(false);
     this.dragonFireballs.forEach((fb) => fb.active && fb.destroy());
@@ -1182,8 +1522,25 @@ export class BossManager {
   public clearAll(): void {
     this.active = false;
     this.defeated = false;
+    this.coreExposed = false;
     this.subParts = [];
     this.mainBody = null;
+    this.hydroLeftPod = null;
+    this.hydroRightPod = null;
+    if (this.weakCoreRing) {
+      this.weakCoreRing.destroy();
+      this.weakCoreRing = null;
+    }
+    if (this.hydroShieldRing) {
+      this.hydroShieldRing.destroy();
+      this.hydroShieldRing = null;
+    }
+    if (this.hydroBeamGfx) {
+      this.hydroBeamGfx.destroy();
+      this.hydroBeamGfx = null;
+    }
+    this.hydroMortars.forEach((m) => m.active && m.destroy());
+    this.hydroMortars = [];
     if (this.dragonMouthGlow) {
       this.dragonMouthGlow.destroy();
       this.dragonMouthGlow = null;

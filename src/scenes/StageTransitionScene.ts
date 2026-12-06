@@ -5,6 +5,7 @@ import { soundManager } from '../audio/SoundManager';
 import { DifficultyMode, ThemeId, WeaponType } from '../types';
 import { VISUAL_THEMES, normalizeThemeId } from '../data/themes';
 import { sharedProgress } from './BootScene';
+import { GAME_CONFIG } from '../gameConfig';
 
 export interface StageTransitionData {
   completedStageId: number;
@@ -21,7 +22,7 @@ export interface StageTransitionData {
 }
 
 export class StageTransitionScene extends Phaser.Scene {
-  private static readonly DURATION_MS = 3500;
+  private static readonly DURATION_MS = GAME_CONFIG.timing.stageTransitionDurationMs;
 
   private dataPayload!: StageTransitionData;
   private elapsedMs = 0;
@@ -51,17 +52,18 @@ export class StageTransitionScene extends Phaser.Scene {
   }
 
   public init(data: StageTransitionData): void {
+    const defDiff = GAME_CONFIG.progression.defaultDifficulty;
     this.dataPayload = {
       completedStageId: data?.completedStageId ?? 1,
       nextStageId: data?.nextStageId ?? 2,
-      stageBonus: data?.stageBonus ?? 1500,
-      difficulty: data?.difficulty ?? 'normal',
+      stageBonus: data?.stageBonus ?? GAME_CONFIG.scoring.stageClearBaseBonus + GAME_CONFIG.scoring.stageClearPerStageBonus,
+      difficulty: data?.difficulty ?? defDiff,
       score: data?.score ?? 0,
-      lives: data?.lives ?? 10,
-      weapon: data?.weapon ?? 'pulse',
-      weaponLevel: data?.weaponLevel ?? 1,
-      bombs: data?.bombs ?? 1,
-      shield: Boolean(data?.shield),
+      lives: data?.lives ?? GAME_CONFIG.difficulty.livesByMode[defDiff],
+      weapon: data?.weapon ?? GAME_CONFIG.player.defaultWeapon,
+      weaponLevel: data?.weaponLevel ?? GAME_CONFIG.player.defaultWeaponLevel,
+      bombs: data?.bombs ?? GAME_CONFIG.player.defaultBombs,
+      shield: Boolean(data?.shield ?? GAME_CONFIG.player.defaultShield),
       bossRush: Boolean(data?.bossRush),
     };
     this.elapsedMs = 0;

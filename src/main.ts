@@ -8,7 +8,8 @@ import { DIFFICULTY_MODES, DifficultyMode, GameHandle, ThemeId } from './types';
 import { retroController } from './ui/RetroController';
 import { gamepadManager } from './input/GamepadManager';
 import { normalizeThemeId } from './data/themes';
-import { saveProgress, TOTAL_STAGES } from './platform';
+import { requestImmersiveFullscreen, saveProgress, TOTAL_STAGES } from './platform';
+import { GAME_CONFIG } from './gameConfig';
 
 function enableTileSpriteHardwareRepeat(game: Phaser.Game): void {
   const renderer = game.renderer as unknown as {
@@ -43,12 +44,21 @@ function enableTileSpriteHardwareRepeat(game: Phaser.Game): void {
   };
 }
 
+function getViewportDimensions(): { width: number; height: number } {
+  const root = document.getElementById('game-root');
+  const vv = window.visualViewport;
+  const w = Math.round(root?.clientWidth || vv?.width || window.innerWidth || 1280);
+  const h = Math.round(root?.clientHeight || vv?.height || window.innerHeight || 720);
+  return { width: Math.max(240, w), height: Math.max(200, h) };
+}
+
 function createGame(): void {
+  const initialSize = getViewportDimensions();
   const config: Phaser.Types.Core.GameConfig = {
     type: Phaser.AUTO,
     parent: 'game-root',
-    width: window.innerWidth || 1280,
-    height: window.innerHeight || 720,
+    width: initialSize.width,
+    height: initialSize.height,
     backgroundColor: '#060913',
     pixelArt: false,
     roundPixels: false,
@@ -73,6 +83,12 @@ function createGame(): void {
     callbacks: {
       postBoot: (game) => {
         enableTileSpriteHardwareRepeat(game);
+        setTimeout(() => {
+          const { width, height } = getViewportDimensions();
+          if (game.isBooted && (game.scale.width !== width || game.scale.height !== height)) {
+            game.scale.resize(width, height);
+          }
+        }, 0);
       },
     },
     scene: [BootScene, SplashScene, TitleScene, StageTransitionScene, GameScene],
@@ -80,26 +96,57 @@ function createGame(): void {
 
   const phaserGame = new Phaser.Game(config);
 
+  const syncScale = () => {
+    if (!phaserGame.isBooted) return;
+    const { width, height } = getViewportDimensions();
+    if (phaserGame.scale.width !== width || phaserGame.scale.height !== height) {
+      phaserGame.scale.resize(width, height);
+    }
+  };
+
+  const rootEl = document.getElementById('game-root');
+  if (rootEl && typeof ResizeObserver !== 'undefined') {
+    const ro = new ResizeObserver(() => syncScale());
+    ro.observe(rootEl);
+  }
+  window.addEventListener('resize', syncScale);
+  window.visualViewport?.addEventListener('resize', syncScale);
+  window.addEventListener('orientationchange', () => {
+    setTimeout(syncScale, 60);
+    setTimeout(syncScale, 250);
+  });
+  document.addEventListener('fullscreenchange', () => {
+    setTimeout(syncScale, 50);
+  });
+  document.addEventListener(
+    'pointerdown',
+    () => {
+      requestImmersiveFullscreen();
+    },
+    { passive: true },
+  );
+
   gamepadManager.ensureListeners();
 
+  const defDiff = GAME_CONFIG.progression.defaultDifficulty;
   const handle: GameHandle = {
     state: {
       screen: 'splash',
-      difficulty: 'normal',
-      theme: 'neon_cyber',
-      stage: 1,
+      difficulty: defDiff,
+      theme: GAME_CONFIG.progression.defaultTheme,
+      stage: GAME_CONFIG.progression.defaultStartStage,
       stageName: 'ORBITAL ELEVATOR',
       score: 0,
       highScore: 0,
-      lives: DIFFICULTY_MODES.normal.lives,
-      weapon: 'pulse',
-      weaponLevel: 1,
-      bombs: 1,
-      maxBombs: 5,
+      lives: DIFFICULTY_MODES[defDiff].lives,
+      weapon: GAME_CONFIG.player.defaultWeapon,
+      weaponLevel: GAME_CONFIG.player.defaultWeaponLevel,
+      bombs: GAME_CONFIG.player.defaultBombs,
+      maxBombs: GAME_CONFIG.player.maxBombs,
       onHoverbike: false,
       bossRush: false,
       miniBossActive: false,
-      shield: false,
+      shield: GAME_CONFIG.player.defaultShield,
       bossActive: false,
       bossName: '',
       bossHp: 0,
@@ -137,7 +184,7 @@ function createGame(): void {
         gs.setPaused(false);
       }
     },
-    startStage(stageNum: number, difficulty: DifficultyMode = 'normal') {
+    startStage(stageNum: number, difficulty: DifficultyMode = GAME_CONFIG.progression.defaultDifficulty) {
       const clamped = Math.min(TOTAL_STAGES, Math.max(1, Math.floor(stageNum)));
       phaserGame.scene.stop('SplashScene');
       phaserGame.scene.stop('TitleScene');
@@ -147,14 +194,14 @@ function createGame(): void {
         difficulty,
         score: 0,
         lives: DIFFICULTY_MODES[difficulty].lives,
-        weapon: 'pulse',
-        weaponLevel: 1,
-        bombs: 1,
-        shield: false,
+        weapon: GAME_CONFIG.player.defaultWeapon,
+        weaponLevel: GAME_CONFIG.player.defaultWeaponLevel,
+        bombs: GAME_CONFIG.player.defaultBombs,
+        shield: GAME_CONFIG.player.defaultShield,
         bossRush: false,
       });
     },
-    startBossRush(difficulty: DifficultyMode = 'normal') {
+    startBossRush(difficulty: DifficultyMode = GAME_CONFIG.progression.defaultDifficulty) {
       phaserGame.scene.stop('SplashScene');
       phaserGame.scene.stop('TitleScene');
       phaserGame.scene.stop('StageTransitionScene');
@@ -163,10 +210,10 @@ function createGame(): void {
         difficulty,
         score: 0,
         lives: DIFFICULTY_MODES[difficulty].lives,
-        weapon: 'pulse',
-        weaponLevel: 1,
-        bombs: 2,
-        shield: false,
+        weapon: GAME_CONFIG.player.defaultWeapon,
+        weaponLevel: GAME_CONFIG.player.defaultWeaponLevel,
+        bombs: GAME_CONFIG.player.bossRushStartingBombs,
+        shield: GAME_CONFIG.player.defaultShield,
         bossRush: true,
       });
     },

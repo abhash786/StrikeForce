@@ -14,7 +14,9 @@ export class EnemyManager {
   private projectiles: ProjectileManager;
   private pendingSpawns: EnemySpawnDef[] = [];
   private pendingPods: ScriptedSupplyPodDef[] = [];
+  private sniperLaserGfx: Phaser.GameObjects.Graphics;
   private isVertical = false;
+  private stageId = 1;
   private podTimer = 5.5;
   private podCount = 0;
 
@@ -24,14 +26,17 @@ export class EnemyManager {
     this.enemies = scene.physics.add.group();
     this.supplyPods = scene.physics.add.group();
     this.powerups = scene.physics.add.group();
+    this.sniperLaserGfx = scene.add.graphics().setDepth(19);
   }
 
   public loadStageSpawns(
     spawns: EnemySpawnDef[],
     scriptedPods: ScriptedSupplyPodDef[] = [],
     isVertical = false,
+    stageId = 1,
   ): void {
     this.isVertical = isVertical;
+    this.stageId = stageId;
     if (isVertical) {
       // Sort descending by y so enemies higher up spawn as player climbs upward
       this.pendingSpawns = spawns.map((s) => ({ ...s })).sort((a, b) => b.y - a.y);
@@ -78,6 +83,18 @@ export class EnemyManager {
     });
   }
 
+  private countActiveRegularEnemies(camLeft: number, camRight: number, camTop: number, camBottom: number): number {
+    let count = 0;
+    this.enemies.getChildren().forEach((obj) => {
+      const e = obj as Phaser.Physics.Arcade.Sprite;
+      if (!e.active || e.getData('isBossMinion')) return;
+      if (e.x >= camLeft - 120 && e.x <= camRight + 160 && e.y >= camTop - 160 && e.y <= camBottom + 160) {
+        count++;
+      }
+    });
+    return count;
+  }
+
   public update(
     dt: number,
     camLeft: number,
@@ -88,10 +105,23 @@ export class EnemyManager {
     camTop = 0,
     camBottom = 450,
   ): void {
+    // Keep screen readable: cap concurrent on-screen regular enemies at 5 (smart tactics over enemy spam!)
+    const MAX_ONSCREEN = 5;
+    let activeOnScreen = this.countActiveRegularEnemies(camLeft, camRight, camTop, camBottom);
+
     if (this.isVertical) {
       while (this.pendingSpawns.length > 0 && this.pendingSpawns[0].y >= camTop - 160) {
+        if (activeOnScreen >= MAX_ONSCREEN) {
+          // Drop stale spawn if player already climbed well past it
+          if (this.pendingSpawns[0].y > camBottom + 120) {
+            this.pendingSpawns.shift();
+            continue;
+          }
+          break;
+        }
         const def = this.pendingSpawns.shift()!;
         this.spawnEnemy(def);
+        activeOnScreen++;
       }
       while (this.pendingPods.length > 0 && this.pendingPods[0].y >= camTop - 110) {
         const pod = this.pendingPods.shift()!;
@@ -99,8 +129,16 @@ export class EnemyManager {
       }
     } else {
       while (this.pendingSpawns.length > 0 && this.pendingSpawns[0].x <= camRight + 140) {
+        if (activeOnScreen >= MAX_ONSCREEN) {
+          if (this.pendingSpawns[0].x < camLeft - 80) {
+            this.pendingSpawns.shift();
+            continue;
+          }
+          break;
+        }
         const def = this.pendingSpawns.shift()!;
         this.spawnEnemy(def);
+        activeOnScreen++;
       }
       while (this.pendingPods.length > 0 && this.pendingPods[0].x <= camRight + 40) {
         const pod = this.pendingPods.shift()!;
@@ -119,6 +157,12 @@ export class EnemyManager {
     }
 
     const now = this.scene.time.now;
+    this.sniperLaserGfx.clear();
+
+    // Difficulty tier (0..1 across 25 stages) scales smart tactics & projectile velocity, never enemy spam
+    const tier = Phaser.Math.Clamp((this.stageId - 1) / 24, 0, 1);
+    const bulletSpeedMult = 1 + tier * 0.28;
+    const cooldownMult = 1 - tier * 0.22;
 
     this.supplyPods.getChildren().forEach((obj) => {
       const pod = obj as Phaser.Physics.Arcade.Sprite;
@@ -156,35 +200,130 @@ export class EnemyManager {
         e.clearTint().setTintMode(Phaser.TintModes.MULTIPLY);
       }
 
-      if (kind === 'trooper' || kind === 'shield_trooper') {
+      if (kind === 'sniper') {
+        // High-ground tactical sniper with visible red laser sightline telegraph!
+        e.setFlipX(dx < 0);
+        const aimState = (e.getData('sniperState') as string) || 'idle';
+        const stateUntil = (e.getData('sniperUntil') as number) || 0;
+        const muzzleX = e.x + (dx >= 0 ? 22 : -22);
+        const muzzleY = e.y - 26;
+
+        if (aimState === 'idle') {
+          if (now >= stateUntil && dist < 560 && dist > 60) {
+            e.setData('sniperState', 'aiming');
+            e.setData('sniperUntil', now + Math.round(780 - tier * 180));
+            e.setData('sniperTargetX', playerX);
+            e.setData('sniperTargetY', playerY - 26);
+          }
+        } else if (aimState === 'aiming') {
+          // Smoothly track player with thin red laser sight
+          const tx = Phaser.Math.Linear((e.getData('sniperTargetX') as number) ?? playerX, playerX, Math.min(1, dt * 8));
+          const ty = Phaser.Math.Linear(
+            (e.getData('sniperTargetY') as number) ?? playerY - 26,
+            playerY - 26,
+            Math.min(1, dt * 8),
+          );
+          e.setData('sniperTargetX', tx);
+          e.setData('sniperTargetY', ty);
+          this.sniperLaserGfx.lineStyle(1.5, 0xef4444, 0.55);
+          this.sniperLaserGfx.beginPath();
+          this.sniperLaserGfx.moveTo(muzzleX, muzzleY);
+          this.sniperLaserGfx.lineTo(tx, ty);
+          this.sniperLaserGfx.strokePath();
+
+          if (now >= stateUntil) {
+            e.setData('sniperState', 'locked');
+            e.setData('sniperUntil', now + 220);
+            soundManager.sniperLock();
+          }
+        } else if (aimState === 'locked') {
+          // Locked sightline flashes bright white/red right before firing
+          const tx = (e.getData('sniperTargetX') as number) ?? playerX;
+          const ty = (e.getData('sniperTargetY') as number) ?? playerY - 26;
+          const blink = Math.floor(now / 45) % 2 === 0;
+          this.sniperLaserGfx.lineStyle(2.5, blink ? 0xfef08a : 0xef4444, 0.92);
+          this.sniperLaserGfx.beginPath();
+          this.sniperLaserGfx.moveTo(muzzleX, muzzleY);
+          this.sniperLaserGfx.lineTo(tx, ty);
+          this.sniperLaserGfx.strokePath();
+
+          if (now >= stateUntil) {
+            const ang = Math.atan2(ty - muzzleY, tx - muzzleX);
+            const spd = Math.round(435 * bulletSpeedMult);
+            const bolt = this.projectiles.spawnEnemyBullet(
+              muzzleX,
+              muzzleY,
+              Math.cos(ang) * spd,
+              Math.sin(ang) * spd,
+              'proj_sniper',
+            );
+            bolt.setRotation(ang);
+            soundManager.sniperShot();
+            e.setData('sniperState', 'idle');
+            e.setData('sniperUntil', now + Math.round(1750 * cooldownMult));
+          }
+        }
+      } else if (kind === 'trooper' || kind === 'shield_trooper') {
         const minX = e.getData('minX') as number;
         const maxX = e.getData('maxX') as number;
         let dir = e.getData('dir') as number;
         if (e.x <= minX) dir = 1;
         else if (e.x >= maxX) dir = -1;
         e.setData('dir', dir);
-        body.setVelocityX(dir * (kind === 'shield_trooper' ? 48 : 72));
+        // Smart spacing: shield troopers advance steadily toward player within patrol bounds
+        if (kind === 'shield_trooper' && Math.abs(dx) < 320 && Math.abs(dx) > 90) {
+          const toward = Math.sign(dx);
+          if ((toward < 0 && e.x > minX) || (toward > 0 && e.x < maxX)) {
+            dir = toward;
+          }
+        }
+        body.setVelocityX(dir * (kind === 'shield_trooper' ? 52 : 74));
         e.setFlipX(dx < 0);
 
         const nextShot = (e.getData('nextShot') as number) || 0;
-        if (now >= nextShot && dist < 440) {
-          e.setData('nextShot', now + (kind === 'shield_trooper' ? 1850 : 1650));
+        if (now >= nextShot && dist < 460) {
+          e.setData('nextShot', now + Math.round((kind === 'shield_trooper' ? 1850 : 1600) * cooldownMult));
+          // Shield troopers briefly lower their shield for 450ms when firing!
+          if (kind === 'shield_trooper') {
+            e.setData('shieldDownUntil', now + 450);
+          }
           const aimX = dx >= 0 ? 1 : -1;
-          this.projectiles.spawnEnemyBullet(e.x + aimX * 18, e.y - 34, aimX * 225, 0, 'proj_enemy');
+          const spd = Math.round(230 * bulletSpeedMult);
+          this.projectiles.spawnEnemyBullet(e.x + aimX * 18, e.y - 34, aimX * spd, 0, 'proj_enemy');
+          // Higher stages: troopers fire a disciplined 2-round burst
+          if (kind === 'trooper' && this.stageId >= 5) {
+            this.scene.time.delayedCall(150, () => {
+              if (!e.active || !this.scene.sys.isActive()) return;
+              this.projectiles.spawnEnemyBullet(e.x + aimX * 18, e.y - 34, aimX * spd, 0, 'proj_enemy');
+            });
+          }
         }
       } else if (kind === 'turret') {
         e.setFlipX(dx < 0);
         const nextShot = (e.getData('nextShot') as number) || 0;
-        if (now >= nextShot && dist < 470) {
-          e.setData('nextShot', now + 1650);
+        if (now >= nextShot && dist < 480) {
+          e.setData('nextShot', now + Math.round(1650 * cooldownMult));
           const ang = Math.atan2(playerY - 26 - (e.y - 20), dx);
-          this.projectiles.spawnEnemyBullet(
-            e.x + Math.sign(dx || -1) * 16,
-            e.y - 20,
-            Math.cos(ang) * 245,
-            Math.sin(ang) * 245,
-            'proj_enemy',
-          );
+          const spd = Math.round(250 * bulletSpeedMult);
+          const muzzleX = e.x + Math.sign(dx || -1) * 16;
+          this.projectiles.spawnEnemyBullet(muzzleX, e.y - 20, Math.cos(ang) * spd, Math.sin(ang) * spd, 'proj_enemy');
+          // Smarter turrets on Stage 4+ fire tighter 2-shot bursts, Stage 10+ fire 3-shot angled fan
+          if (this.stageId >= 10) {
+            [-0.14, 0.14].forEach((off) => {
+              this.projectiles.spawnEnemyBullet(
+                muzzleX,
+                e.y - 20,
+                Math.cos(ang + off) * spd,
+                Math.sin(ang + off) * spd,
+                'proj_enemy',
+              );
+            });
+          } else if (this.stageId >= 4) {
+            this.scene.time.delayedCall(140, () => {
+              if (!e.active || !this.scene.sys.isActive()) return;
+              this.projectiles.spawnEnemyBullet(muzzleX, e.y - 20, Math.cos(ang) * spd, Math.sin(ang) * spd, 'proj_enemy');
+            });
+          }
         }
       } else if (kind === 'mini_tank') {
         const minX = e.getData('minX') as number;
@@ -194,14 +333,14 @@ export class EnemyManager {
         else if (e.x >= maxX) dir = -1;
         e.setData('dir', dir);
         body.setVelocityX(dir * 54);
-        e.setFlipX(dx > 0); // sprite faces left by default
+        e.setFlipX(dx > 0);
 
         const nextShot = (e.getData('nextShot') as number) || 0;
         if (now >= nextShot && dist < 500) {
-          e.setData('nextShot', now + 1750);
+          e.setData('nextShot', now + Math.round(1750 * cooldownMult));
           const aimX = dx >= 0 ? 1 : -1;
-          // Heavy tank shell + elevated flak arc
-          this.projectiles.spawnEnemyBullet(e.x + aimX * 24, e.y - 28, aimX * 260, -10, 'proj_enemy_big');
+          const spd = Math.round(265 * bulletSpeedMult);
+          this.projectiles.spawnEnemyBullet(e.x + aimX * 24, e.y - 28, aimX * spd, -10, 'proj_enemy_big');
           this.projectiles.spawnEnemyBullet(e.x + aimX * 22, e.y - 32, aimX * 165, -185, 'proj_enemy', 360);
         }
       } else if (kind === 'drone') {
@@ -221,9 +360,20 @@ export class EnemyManager {
           e.setFlipX(true);
         }
         const nextShot = (e.getData('nextShot') as number) || 0;
-        if (now >= nextShot && dist < 430) {
-          e.setData('nextShot', now + 1750);
-          this.projectiles.spawnEnemyBullet(e.x, e.y + 12, dx < 0 ? -90 : 90, 195, 'proj_enemy');
+        if (now >= nextShot && dist < 440) {
+          e.setData('nextShot', now + Math.round(1700 * cooldownMult));
+          if (this.stageId >= 6) {
+            const ang = Math.atan2(playerY - 24 - (e.y + 12), dx);
+            this.projectiles.spawnEnemyBullet(
+              e.x,
+              e.y + 12,
+              Math.cos(ang) * 235 * bulletSpeedMult,
+              Math.sin(ang) * 235 * bulletSpeedMult,
+              'proj_enemy',
+            );
+          } else {
+            this.projectiles.spawnEnemyBullet(e.x, e.y + 12, dx < 0 ? -90 : 90, 195, 'proj_enemy');
+          }
         }
       } else if (kind === 'jetpack') {
         const baseY = e.getData('baseY') as number;
@@ -232,10 +382,17 @@ export class EnemyManager {
         body.setVelocityX(targetVx);
         e.setFlipX(dx < 0);
         const nextShot = (e.getData('nextShot') as number) || 0;
-        if (now >= nextShot && dist < 450) {
-          e.setData('nextShot', now + 1500);
+        if (now >= nextShot && dist < 460) {
+          e.setData('nextShot', now + Math.round(1500 * cooldownMult));
           const ang = Math.atan2(playerY - 26 - e.y, dx);
-          this.projectiles.spawnEnemyBullet(e.x, e.y, Math.cos(ang) * 240, Math.sin(ang) * 240, 'proj_enemy');
+          const spd = Math.round(245 * bulletSpeedMult);
+          if (this.stageId >= 7) {
+            [-0.14, 0.14].forEach((off) => {
+              this.projectiles.spawnEnemyBullet(e.x, e.y, Math.cos(ang + off) * spd, Math.sin(ang + off) * spd, 'proj_enemy');
+            });
+          } else {
+            this.projectiles.spawnEnemyBullet(e.x, e.y, Math.cos(ang) * spd, Math.sin(ang) * spd, 'proj_enemy');
+          }
         }
       } else if (kind === 'acid_mutant') {
         const minX = e.getData('minX') as number;
@@ -250,12 +407,12 @@ export class EnemyManager {
         e.setFlipX(dx < 0);
         const nextShot = (e.getData('nextShot') as number) || 0;
         if (now >= nextShot && dist < 430) {
-          e.setData('nextShot', now + 1950);
+          e.setData('nextShot', now + Math.round(1900 * cooldownMult));
           if (body.blocked.down) body.setVelocityY(-240);
           this.projectiles.spawnEnemyBullet(
             e.x,
             e.y - 28,
-            Math.sign(dx || -1) * 170,
+            Math.sign(dx || -1) * 175,
             -230,
             'proj_acid',
             520,
@@ -272,17 +429,18 @@ export class EnemyManager {
         e.setFlipX(dx < 0);
         const nextShot = (e.getData('nextShot') as number) || 0;
         if (now >= nextShot && dist < 480) {
-          e.setData('nextShot', now + 1800);
+          e.setData('nextShot', now + Math.round(1750 * cooldownMult));
           const aimX = dx >= 0 ? 1 : -1;
-          this.projectiles.spawnEnemyBullet(e.x + aimX * 22, e.y - 46, aimX * 245, -35, 'proj_enemy_big');
-          this.projectiles.spawnEnemyBullet(e.x + aimX * 22, e.y - 46, aimX * 245, 35, 'proj_enemy_big');
+          const spd = Math.round(250 * bulletSpeedMult);
+          this.projectiles.spawnEnemyBullet(e.x + aimX * 22, e.y - 46, aimX * spd, -35, 'proj_enemy_big');
+          this.projectiles.spawnEnemyBullet(e.x + aimX * 22, e.y - 46, aimX * spd, 35, 'proj_enemy_big');
         }
       } else if (kind === 'bio_pod') {
         const pulse = 0.22 + Math.sin(now * 0.008) * 0.012;
         e.setScale(pulse);
         const nextShot = (e.getData('nextShot') as number) || 0;
         if (now >= nextShot && dist < 430) {
-          e.setData('nextShot', now + 2200);
+          e.setData('nextShot', now + Math.round(2150 * cooldownMult));
           this.projectiles.spawnEnemyBullet(e.x, e.y - 26, -120, -210, 'proj_acid', 460);
           this.projectiles.spawnEnemyBullet(e.x, e.y - 26, 120, -210, 'proj_acid', 460);
         }
@@ -309,6 +467,7 @@ export class EnemyManager {
       elite_mech: 'enemy_elite_mech',
       bio_pod: 'enemy_bio_pod',
       mini_tank: 'enemy_mini_tank',
+      sniper: 'enemy_sniper',
     };
     const scaleMap: Record<EnemyKind, number> = {
       trooper: 0.235,
@@ -320,6 +479,7 @@ export class EnemyManager {
       elite_mech: 0.34,
       bio_pod: 0.22,
       mini_tank: 0.25,
+      sniper: 0.245,
     };
     const hpMap: Record<EnemyKind, number> = {
       trooper: 2,
@@ -331,10 +491,11 @@ export class EnemyManager {
       elite_mech: 10,
       bio_pod: 6,
       mini_tank: 8,
+      sniper: 3,
     };
 
     const flying = def.kind === 'drone' || def.kind === 'jetpack';
-    const stationary = def.kind === 'turret' || def.kind === 'bio_pod';
+    const stationary = def.kind === 'turret' || def.kind === 'bio_pod' || def.kind === 'sniper';
     const scale = scaleMap[def.kind];
 
     const e = this.enemies.create(def.x, def.y, texMap[def.kind]) as Phaser.Physics.Arcade.Sprite;
@@ -359,6 +520,11 @@ export class EnemyManager {
     } else if (def.kind === 'shield_trooper') {
       const srcW = 30 / scale;
       const srcH = 50 / scale;
+      body.setSize(srcW, srcH, false);
+      body.setOffset((256 - srcW) * 0.5, 250 - srcH);
+    } else if (def.kind === 'sniper') {
+      const srcW = 30 / scale;
+      const srcH = 42 / scale;
       body.setSize(srcW, srcH, false);
       body.setOffset((256 - srcW) * 0.5, 250 - srcH);
     } else if (def.kind === 'turret') {
@@ -402,7 +568,8 @@ export class EnemyManager {
       trooper: 100,
       drone: 200,
       turret: 250,
-      shield_trooper: 250,
+      shield_trooper: 300,
+      sniper: 350,
       jetpack: 250,
       acid_mutant: 300,
       bio_pod: 350,
@@ -419,6 +586,8 @@ export class EnemyManager {
     e.setData('dir', -1);
     e.setData('baseY', def.y);
     e.setData('nextShot', this.scene.time.now + 700 + Math.random() * 600);
+    e.setData('sniperState', 'idle');
+    e.setData('sniperUntil', this.scene.time.now + 550);
     e.setData('dropsPowerup', def.kind === 'elite_mech' || def.kind === 'bio_pod' || def.kind === 'mini_tank');
     return e;
   }
@@ -450,7 +619,26 @@ export class EnemyManager {
     pu.setData('code', chosen);
   }
 
-  public damageEnemy(enemy: Phaser.Physics.Arcade.Sprite, dmg: number): { killed: boolean; score: number } {
+  public damageEnemy(
+    enemy: Phaser.Physics.Arcade.Sprite,
+    dmg: number,
+    hitFromX?: number,
+    bypassShield = false,
+  ): { killed: boolean; score: number; blocked?: boolean } {
+    const kind = enemy.getData('kind') as EnemyKind;
+    // Shield Troopers block frontal standard fire unless flanked, pierced, hit while firing, or hit by explosives!
+    if (kind === 'shield_trooper' && !bypassShield && hitFromX !== undefined) {
+      const shieldDownUntil = (enemy.getData('shieldDownUntil') as number) || 0;
+      const facingLeft = enemy.flipX;
+      const hitFromFront = facingLeft ? hitFromX < enemy.x + 6 : hitFromX > enemy.x - 6;
+      if (hitFromFront && this.scene.time.now >= shieldDownUntil) {
+        soundManager.shieldHit();
+        enemy.setTint(0x38bdf8).setTintMode(Phaser.TintModes.MULTIPLY);
+        enemy.setData('flashUntil', this.scene.time.now + 75);
+        return { killed: false, score: 0, blocked: true };
+      }
+    }
+
     const hp = ((enemy.getData('hp') as number) || 1) - dmg;
     enemy.setData('hp', hp);
     if (hp <= 0) {
@@ -506,6 +694,7 @@ export class EnemyManager {
   public clearAll(): void {
     this.pendingSpawns = [];
     this.pendingPods = [];
+    this.sniperLaserGfx?.clear();
     this.enemies.clear(true, true);
     this.supplyPods.clear(true, true);
     this.powerups.clear(true, true);

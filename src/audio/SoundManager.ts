@@ -510,6 +510,57 @@ class SoundManager {
     }
   }
 
+  public bossWarningSiren(): void {
+    if (!this.canTrigger('bossSiren', 1800)) return;
+    if (!this.ctx || this.muted) return;
+    // Dramatic ~2.6s rising/falling klaxon siren (3 full sweeping cycles)
+    for (let i = 0; i < 3; i++) {
+      const base = i * 0.86;
+      // Primary klaxon sweep up then down
+      this.playTone(340, 920, 0.4, 'sawtooth', 0.18, base);
+      this.playTone(920, 340, 0.4, 'sawtooth', 0.16, base + 0.42);
+      // Harmonic layer for metallic industrial alarm resonance
+      this.playTone(510, 1380, 0.4, 'triangle', 0.09, base);
+      this.playTone(1380, 510, 0.4, 'triangle', 0.08, base + 0.42);
+      // Sub-bass warning throb
+      this.playTone(115, 78, 0.32, 'sine', 0.16, base + 0.04);
+    }
+  }
+
+  public sniperLock(): void {
+    if (!this.canTrigger('sniperLock', 120)) return;
+    this.playTone(1680, 2120, 0.075, 'sine', 0.11);
+    this.playTone(2120, 2480, 0.06, 'triangle', 0.08, 0.08);
+  }
+
+  public sniperShot(): void {
+    if (!this.canTrigger('sniperShot', 100)) return;
+    this.playNoise(0.08, 2800, 0.18);
+    this.playTone(980, 140, 0.14, 'sawtooth', 0.14);
+    this.playTone(260, 52, 0.09, 'sine', 0.18);
+  }
+
+  public weakPointHit(): void {
+    if (!this.canTrigger('weakPointHit', 45)) return;
+    this.playTone(720, 1280, 0.08, 'triangle', 0.15);
+    this.playTone(1180, 1720, 0.07, 'sine', 0.12, 0.025);
+    this.playNoise(0.045, 2200, 0.09);
+  }
+
+  public beamSweep(): void {
+    if (!this.canTrigger('beamSweep', 240)) return;
+    this.playTone(190, 420, 0.28, 'sawtooth', 0.12);
+    this.playTone(620, 310, 0.26, 'triangle', 0.09, 0.02);
+    this.playNoise(0.24, 1650, 0.1);
+  }
+
+  public miniBossKneel(): void {
+    if (!this.canTrigger('miniBossKneel', 250)) return;
+    this.playTone(280, 62, 0.55, 'sawtooth', 0.18);
+    this.playTone(190, 48, 0.62, 'square', 0.11, 0.06);
+    this.playNoise(0.42, 640, 0.15, 0.05);
+  }
+
   public bossSummon(): void {
     if (!this.canTrigger('bossSummon', 300)) return;
     this.playTone(220, 660, 0.18, 'sawtooth', 0.13);

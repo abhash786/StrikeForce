@@ -746,4 +746,233 @@ export function buildAllProceduralTextures(scene: Phaser.Scene): void {
     ctx.fillRect(16, 26, 12, 3);
     ctx.fillRect(40, 26, 12, 3);
   });
+
+  // High-Velocity Sniper Rail Bolt (24x8)
+  makeCanvas(scene, 'proj_sniper', 24, 8, (ctx) => {
+    ctx.fillStyle = 'rgba(239, 68, 68, 0.42)';
+    ctx.fillRect(0, 1, 22, 6);
+    ctx.fillStyle = '#ef4444';
+    ctx.fillRect(2, 2, 18, 4);
+    ctx.fillStyle = '#fef08a';
+    ctx.fillRect(8, 3, 14, 2);
+  });
+
+  // Crumbling Weathered Stone/Timber Platform (32x16)
+  makeCanvas(scene, 'prop_crumbling_plat', 32, 16, (ctx) => {
+    ctx.fillStyle = '#57534e';
+    ctx.fillRect(0, 0, 32, 16);
+    ctx.fillStyle = '#a8a29e';
+    ctx.fillRect(0, 0, 32, 3);
+    ctx.fillStyle = '#78716c';
+    ctx.fillRect(2, 3, 12, 9);
+    ctx.fillRect(16, 4, 14, 8);
+    // Deep fracture cracks & warning amber flecks
+    ctx.strokeStyle = '#1c1917';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(10, 0);
+    ctx.lineTo(13, 7);
+    ctx.lineTo(9, 15);
+    ctx.moveTo(22, 1);
+    ctx.lineTo(19, 9);
+    ctx.lineTo(24, 15);
+    ctx.stroke();
+    ctx.fillStyle = '#f59e0b';
+    ctx.fillRect(4, 1, 3, 2);
+    ctx.fillRect(25, 1, 3, 2);
+  });
+
+  // Explosive Fuel Drum / Hazard Barrel (24x32)
+  makeCanvas(scene, 'prop_barrel_explosive', 24, 32, (ctx) => {
+    ctx.fillStyle = '#7f1d1d';
+    ctx.fillRect(3, 2, 18, 28);
+    ctx.fillStyle = '#dc2626';
+    ctx.fillRect(4, 3, 14, 26);
+    ctx.fillStyle = '#ef4444';
+    ctx.fillRect(6, 4, 6, 24);
+    // Steel ribs
+    ctx.fillStyle = '#1e293b';
+    ctx.fillRect(2, 2, 20, 3);
+    ctx.fillRect(2, 11, 20, 2);
+    ctx.fillRect(2, 19, 20, 2);
+    ctx.fillRect(2, 28, 20, 3);
+    // Yellow hazard band & flame diamond
+    ctx.fillStyle = '#facc15';
+    ctx.fillRect(4, 13, 16, 6);
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(10, 14, 4, 4);
+    ctx.fillStyle = '#fef08a';
+    ctx.fillRect(11, 15, 2, 2);
+  });
+
+  // Stacked Canvas Sandbag Barricade (48x20)
+  makeCanvas(scene, 'prop_sandbags', 48, 20, (ctx) => {
+    const drawBag = (x: number, y: number, w: number, h: number, light: string, dark: string) => {
+      ctx.fillStyle = '#1c1917';
+      ctx.fillRect(x - 1, y - 1, w + 2, h + 2);
+      ctx.fillStyle = dark;
+      ctx.fillRect(x, y, w, h);
+      ctx.fillStyle = light;
+      ctx.fillRect(x + 1, y + 1, w - 2, Math.max(2, h - 3));
+    };
+    drawBag(2, 11, 15, 8, '#c2a679', '#8c724c');
+    drawBag(17, 11, 15, 8, '#b89a6e', '#856b45');
+    drawBag(32, 11, 14, 8, '#c2a679', '#8c724c');
+    drawBag(9, 4, 15, 8, '#d4b88c', '#967b52');
+    drawBag(24, 4, 15, 8, '#cbb083', '#8c724c');
+  });
+
+  // Weathered Wooden Supply Crate (28x28)
+  makeCanvas(scene, 'prop_crate_wood', 28, 28, (ctx) => {
+    ctx.fillStyle = '#291b10';
+    ctx.fillRect(0, 0, 28, 28);
+    ctx.fillStyle = '#7c4a26';
+    ctx.fillRect(2, 2, 24, 24);
+    ctx.fillStyle = '#9a6136';
+    ctx.fillRect(4, 4, 20, 6);
+    ctx.fillRect(4, 11, 20, 6);
+    ctx.fillRect(4, 18, 20, 6);
+    // Diagonal brace & metal corner brackets
+    ctx.strokeStyle = '#5c3418';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(4, 24);
+    ctx.lineTo(24, 4);
+    ctx.stroke();
+    ctx.fillStyle = '#64748b';
+    ctx.fillRect(1, 1, 5, 5);
+    ctx.fillRect(22, 1, 5, 5);
+    ctx.fillRect(1, 22, 5, 5);
+    ctx.fillRect(22, 22, 5, 5);
+  });
+
+  // Lived-in Field Campfire / Stone Brazier (32x28)
+  makeCanvas(scene, 'prop_campfire', 32, 28, (ctx) => {
+    // Crossed logs
+    ctx.fillStyle = '#451a03';
+    ctx.fillRect(6, 20, 20, 4);
+    ctx.fillStyle = '#78350f';
+    ctx.fillRect(8, 18, 16, 3);
+    // Stone ring
+    ctx.fillStyle = '#57534e';
+    ctx.fillRect(4, 22, 6, 5);
+    ctx.fillRect(13, 23, 6, 4);
+    ctx.fillRect(22, 22, 6, 5);
+    // Layered warm flames
+    ctx.fillStyle = '#ea580c';
+    ctx.beginPath();
+    ctx.moveTo(8, 20);
+    ctx.lineTo(16, 3);
+    ctx.lineTo(24, 20);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#facc15';
+    ctx.beginPath();
+    ctx.moveTo(11, 20);
+    ctx.lineTo(16, 8);
+    ctx.lineTo(21, 20);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#fef9c3';
+    ctx.fillRect(14, 14, 4, 5);
+  });
+
+  // Warm Hanging Field Lantern (16x28)
+  makeCanvas(scene, 'prop_lantern', 16, 28, (ctx) => {
+    ctx.fillStyle = '#475569';
+    ctx.fillRect(7, 0, 2, 8);
+    ctx.fillStyle = '#334155';
+    ctx.fillRect(3, 8, 10, 3);
+    ctx.fillRect(3, 21, 10, 3);
+    ctx.fillStyle = '#f59e0b';
+    ctx.fillRect(4, 11, 8, 10);
+    ctx.fillStyle = '#fef08a';
+    ctx.fillRect(6, 13, 4, 6);
+    ctx.fillStyle = '#1e293b';
+    ctx.fillRect(3, 11, 1, 10);
+    ctx.fillRect(12, 11, 1, 10);
+  });
+
+  // Weathered Cloth Outpost Banner (20x44)
+  makeCanvas(scene, 'prop_banner', 20, 44, (ctx) => {
+    ctx.fillStyle = '#475569';
+    ctx.fillRect(1, 0, 18, 3);
+    ctx.fillStyle = '#e2e8f0';
+    ctx.beginPath();
+    ctx.moveTo(3, 3);
+    ctx.lineTo(17, 3);
+    ctx.lineTo(17, 36);
+    ctx.lineTo(13, 31);
+    ctx.lineTo(10, 42);
+    ctx.lineTo(6, 33);
+    ctx.lineTo(3, 39);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.35)';
+    ctx.fillRect(5, 8, 10, 3);
+    ctx.fillRect(7, 15, 6, 10);
+  });
+
+  // Mossy Ancient Stone Ruin Pillar (36x80)
+  makeCanvas(scene, 'prop_ruin_pillar', 36, 80, (ctx) => {
+    ctx.fillStyle = '#292524';
+    ctx.fillRect(4, 8, 28, 72);
+    ctx.fillStyle = '#57534e';
+    ctx.fillRect(6, 10, 24, 68);
+    ctx.fillStyle = '#78716c';
+    ctx.fillRect(8, 12, 8, 64);
+    // Cracked top capital
+    ctx.fillStyle = '#44403c';
+    ctx.fillRect(2, 4, 18, 8);
+    ctx.fillRect(22, 8, 12, 6);
+    // Hanging moss patches
+    ctx.fillStyle = '#166534';
+    ctx.fillRect(5, 8, 12, 8);
+    ctx.fillRect(18, 28, 12, 10);
+    ctx.fillStyle = '#22c55e';
+    ctx.fillRect(7, 9, 8, 4);
+    ctx.fillRect(20, 30, 8, 4);
+  });
+
+  // Lush Hanging Jungle Vine Cluster (36x96)
+  makeCanvas(scene, 'prop_vines_cluster', 36, 96, (ctx) => {
+    const drawVine = (vx: number, len: number, col: string, leafCol: string) => {
+      ctx.fillStyle = col;
+      ctx.fillRect(vx, 0, 3, len);
+      ctx.fillStyle = leafCol;
+      for (let y = 10; y < len - 6; y += 14) {
+        const side = (y / 14) % 2 === 0 ? -5 : 3;
+        ctx.fillRect(vx + side, y, 5, 4);
+      }
+    };
+    drawVine(8, 86, '#14532d', '#22c55e');
+    drawVine(18, 94, '#166534', '#4ade80');
+    drawVine(27, 68, '#14532d', '#16a34a');
+  });
+
+  // Mossy Organic Ledge Cap (32x14)
+  makeCanvas(scene, 'prop_moss_ledge', 32, 14, (ctx) => {
+    ctx.fillStyle = '#15803d';
+    ctx.fillRect(0, 0, 32, 4);
+    ctx.fillStyle = '#22c55e';
+    ctx.fillRect(2, 0, 8, 3);
+    ctx.fillRect(14, 0, 10, 3);
+    ctx.fillStyle = '#166534';
+    ctx.fillRect(4, 4, 4, 7);
+    ctx.fillRect(16, 4, 5, 9);
+    ctx.fillRect(25, 4, 4, 6);
+  });
+
+  // Weathered Outpost Signpost (28x36)
+  makeCanvas(scene, 'prop_signpost', 28, 36, (ctx) => {
+    ctx.fillStyle = '#475569';
+    ctx.fillRect(12, 12, 4, 24);
+    ctx.fillStyle = '#92400e';
+    ctx.fillRect(2, 4, 24, 12);
+    ctx.fillStyle = '#f59e0b';
+    ctx.fillRect(4, 6, 20, 8);
+    ctx.fillStyle = '#1e293b';
+    ctx.fillRect(6, 8, 12, 2);
+    ctx.fillRect(6, 11, 16, 1);
+  });
 }

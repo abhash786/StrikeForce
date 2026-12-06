@@ -374,7 +374,8 @@ export class ProjectileManager {
       | 'proj_acid'
       | 'proj_dragon_flame'
       | 'proj_dragon_fireball'
-      | 'proj_boss_bomb' = 'proj_enemy',
+      | 'proj_boss_bomb'
+      | 'proj_sniper' = 'proj_enemy',
     gravityY = 0,
   ): Phaser.Physics.Arcade.Sprite {
     const bullet = this.enemyBullets.create(x, y, texture) as Phaser.Physics.Arcade.Sprite;
@@ -392,9 +393,11 @@ export class ProjectileManager {
             ? 10
             : texture === 'proj_enemy_big'
               ? 10
-              : 6;
+              : texture === 'proj_sniper'
+                ? 8
+                : 6;
     body.setSize(size, size, true);
-    if (texture === 'proj_dragon_flame') {
+    if (texture === 'proj_dragon_flame' || texture === 'proj_sniper') {
       bullet.setRotation(Math.atan2(vy, vx));
     }
     if (texture === 'proj_boss_bomb') {

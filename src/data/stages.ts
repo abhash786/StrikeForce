@@ -1,5 +1,6 @@
 import {
   AmbushDef,
+  BarrelDef,
   BridgeDef,
   EnemyKind,
   EnemySpawnDef,
@@ -77,61 +78,83 @@ function makeRng(seed: number): () => number {
 
 function buildHorizontalStage(bp: HorizontalBlueprint): StageConfig {
   const rng = makeRng(bp.seed);
-  const length = bp.length;
+  // Double stage length so every stage feels substantial and rewarding
+  const length = bp.length * 2;
   const arenaX = length - 760;
   const icy = (bp.frictionMultiplier ?? 1) < 0.5;
-  const hazardKind = bp.hazardKind ?? 'none';
+  // Ensure later stages introduce timed laser/steam hazards even if base blueprint was none
+  const hazardKind: HazardKind | 'none' =
+    bp.hazardKind && bp.hazardKind !== 'none' ? bp.hazardKind : bp.id >= 4 ? (bp.id % 2 === 0 ? 'laser_gate' : 'steam') : 'none';
   const pitHazard = bp.pitHazard ?? 'none';
 
   const groundSegments: Array<{ x: number; w: number; y: number }> = [];
   const bridges: BridgeDef[] = [];
   const landmines: LandmineDef[] = [];
+  const barrels: BarrelDef[] = [];
   const platforms: PlatformDef[] = [];
   const hazards: HazardDef[] = [];
   const enemies: EnemySpawnDef[] = [];
 
-  // Zone layout across [0 .. arenaX]
+  // Zone layout across [0 .. arenaX] with deliberate pacing (no enemy spam)
   let curX = 0;
   let zoneIdx = 0;
   const elevations = [396, 396, 364, 396, 332, 364, 396];
-  const ambushX = Math.round(arenaX * 0.46);
+  const ambushX = Math.round(arenaX * 0.28);
+  const miniBossX = Math.round(arenaX * 0.54);
   let ambushSegY = 396;
 
   while (curX < arenaX - 240) {
     const isAmbushZone = curX <= ambushX && curX + 920 >= ambushX;
-    const segW = isAmbushZone ? 896 : Math.round((544 + rng() * 320) / 32) * 32;
+    const isMiniBossZone = curX <= miniBossX && curX + 960 >= miniBossX;
+    const segW = isAmbushZone || isMiniBossZone ? 896 : Math.round((576 + rng() * 320) / 32) * 32;
     const clampedW = Math.min(segW, arenaX - 160 - curX);
     if (clampedW < 256) break;
 
-    const elevY = zoneIdx === 0 ? 396 : isAmbushZone ? 364 : elevations[(zoneIdx + bp.id) % elevations.length];
+    const elevY =
+      zoneIdx === 0 ? 396 : isAmbushZone || isMiniBossZone ? 364 : elevations[(zoneIdx + bp.id) % elevations.length];
     if (isAmbushZone) ambushSegY = elevY;
     groundSegments.push({ x: curX, w: clampedW, y: elevY });
 
-    // Landmines scales with stage id
-    if (clampedW >= 440 && (zoneIdx % 2 === 0 || bp.id >= 10)) {
-      const lmCount = bp.id >= 15 ? 2 : 1;
+    // Landmines (tactical placement, not cluttered)
+    if (clampedW >= 440 && (zoneIdx % 2 === 1 || bp.id >= 8)) {
+      const lmCount = bp.id >= 14 ? 2 : 1;
       for (let m = 0; m < lmCount; m++) {
         landmines.push({
-          x: Math.round(curX + 180 + m * 240 + rng() * 90),
+          x: Math.round(curX + 185 + m * 250 + rng() * 80),
           y: elevY,
         });
       }
     }
 
-    // Elevated platforms above segment
-    const platCount = isAmbushZone ? 3 : 2 + (clampedW > 700 ? 1 : 0);
+    // Explosive hazard barrels placed near cover/enemy positions for tactical chain-kills
+    if (zoneIdx >= 1 && clampedW >= 420 && rng() > 0.35) {
+      barrels.push({
+        x: Math.round(curX + 220 + rng() * (clampedW - 360)),
+        y: elevY,
+      });
+    }
+
+    // Elevated platforms (mix of standard, moving, and crumbling ledges + sniper perches)
+    const platCount = isAmbushZone || isMiniBossZone ? 3 : 2 + (clampedW > 720 ? 1 : 0);
+    let sniperPlacedInZone = false;
     for (let p = 0; p < platCount; p++) {
       const px = Math.round(curX + 96 + p * Math.floor((clampedW - 180) / platCount));
       const py = elevY - (p % 2 === 0 ? 92 : 156);
-      const pw = p === 1 && isAmbushZone ? 224 : 160;
-      const moving =
-        !isAmbushZone && zoneIdx >= 1 && p === platCount - 1 && rng() > 0.55
-          ? { dx: rng() > 0.5 ? 56 : 0, dy: rng() > 0.5 ? 0 : 40, speed: 62 + (bp.id % 5) * 4 }
-          : undefined;
-      platforms.push({ x: px, y: py, w: pw, oneWay: true, icy, moving });
+      const pw = p === 1 && (isAmbushZone || isMiniBossZone) ? 224 : 160;
+      const isMoving = !isAmbushZone && !isMiniBossZone && zoneIdx >= 1 && p === platCount - 1 && rng() > 0.58;
+      const isCrumbling =
+        !isMoving && !isAmbushZone && !isMiniBossZone && zoneIdx >= 2 && p === 0 && rng() > 0.56;
+      const moving = isMoving
+        ? { dx: rng() > 0.5 ? 56 : 0, dy: rng() > 0.5 ? 0 : 40, speed: 62 + (bp.id % 5) * 4 }
+        : undefined;
+      platforms.push({ x: px, y: py, w: pw, oneWay: true, icy, crumbling: isCrumbling, moving });
 
-      // Turret or grounded/flying enemy on or above platform
-      if (rng() > 0.38) {
+      // High-ground Sniper Perch or tactical platform defender (capped to prevent spam)
+      const isHighPerch = p % 2 === 1 && !isMoving && !isCrumbling;
+      if (isHighPerch && !sniperPlacedInZone && zoneIdx >= 1 && (bp.id >= 2 || zoneIdx >= 4) && rng() > 0.42) {
+        sniperPlacedInZone = true;
+        enemies.push({ kind: 'sniper', x: px + Math.floor(pw * 0.55), y: py });
+      } else if (!isCrumbling && rng() > 0.56) {
         const kind = bp.enemyPool[Math.floor(rng() * bp.enemyPool.length)];
         if (kind === 'drone' || kind === 'jetpack') {
           enemies.push({ kind, x: px + Math.floor(pw * 0.5), y: Math.max(135, py - 42), patrolWidth: 160 });
@@ -143,22 +166,22 @@ function buildHorizontalStage(bp: HorizontalBlueprint): StageConfig {
       }
     }
 
-    // Ground enemies along the segment
-    const groundEnemies = 1 + (bp.id >= 8 ? 1 : 0) + (rng() > 0.45 ? 1 : 0);
+    // Ground enemies along the segment (strictly 1-2 per segment, well-spaced — no screen flooding!)
+    const groundEnemies = clampedW >= 680 ? 2 : 1;
     for (let g = 0; g < groundEnemies; g++) {
-      const gx = Math.round(curX + 160 + g * 210 + rng() * 60);
-      if (gx < curX + clampedW - 60 && curX > 80) {
+      const gx = Math.round(curX + 190 + g * 310 + rng() * 65);
+      if (gx < curX + clampedW - 65 && curX > 80) {
         const groundPool = bp.enemyPool.filter((k) => k !== 'turret');
         const kind = groundPool[Math.floor(rng() * groundPool.length)] ?? 'trooper';
         const ey = kind === 'drone' || kind === 'jetpack' ? elevY - 175 : elevY;
-        enemies.push({ kind, x: gx, y: ey, patrolWidth: 140 });
+        enemies.push({ kind, x: gx, y: ey, patrolWidth: 150 });
       }
     }
 
     // Timed hazards (steam vents or laser gates)
-    if (hazardKind !== 'none' && zoneIdx >= 1 && rng() > 0.25) {
-      const hx = Math.round(curX + clampedW * 0.55);
-      const period = Math.max(1650, 2500 - bp.id * 35);
+    if (hazardKind !== 'none' && zoneIdx >= 1 && rng() > 0.28) {
+      const hx = Math.round(curX + clampedW * 0.54);
+      const period = Math.max(1550, 2450 - bp.id * 35);
       if (hazardKind === 'steam') {
         hazards.push({ kind: 'steam', x: hx, y: elevY - 88, w: 40, h: 88, periodMs: period });
       } else if (hazardKind === 'laser_gate') {
@@ -171,7 +194,7 @@ function buildHorizontalStage(bp: HorizontalBlueprint): StageConfig {
     // Gap / Bridge / Pit Hazard between segments
     const remaining = arenaX - 120 - curX;
     if (remaining > 380) {
-      const useBridge = bp.hasBridges && (zoneIdx === 1 || zoneIdx === 4);
+      const useBridge = bp.hasBridges && (zoneIdx === 1 || zoneIdx === 4 || zoneIdx === 8 || zoneIdx === 12);
       if (useBridge) {
         const segs = 7 + (zoneIdx % 2);
         const bw = segs * 64;
@@ -189,13 +212,15 @@ function buildHorizontalStage(bp: HorizontalBlueprint): StageConfig {
           hazards.push({ kind: pitHazard, x: curX, y: 404, w: gapW, h: 46 });
         }
         if (gapW >= 192) {
+          const crumbGap = zoneIdx >= 3 && rng() > 0.58;
           platforms.push({
             x: curX + 24,
             y: elevY - 56,
             w: 128,
             oneWay: true,
             icy,
-            moving: rng() > 0.5 ? { dx: 48, dy: 0, speed: 64 } : undefined,
+            crumbling: crumbGap,
+            moving: !crumbGap && rng() > 0.5 ? { dx: 48, dy: 0, speed: 64 } : undefined,
           });
         }
         curX += gapW;
@@ -222,32 +247,35 @@ function buildHorizontalStage(bp: HorizontalBlueprint): StageConfig {
   }
 
   const supplyPods: ScriptedSupplyPodDef[] = [
-    { x: Math.round(arenaX * 0.12), y: 118, code: bp.weapons[0] },
-    { x: Math.round(arenaX * 0.34), y: 112, code: bp.weapons[1] },
-    { x: Math.round(arenaX * 0.58), y: 114, code: bp.weapons[2] },
-    { x: Math.round(arenaX * 0.78), y: 110, code: 'B' },
-    { x: Math.round(arenaX * 0.92), y: 116, code: bp.weapons[3] },
+    { x: Math.round(arenaX * 0.08), y: 118, code: bp.weapons[0] },
+    { x: Math.round(arenaX * 0.21), y: 112, code: bp.weapons[1] },
+    { x: Math.round(arenaX * 0.35), y: 116, code: 'B' },
+    { x: Math.round(arenaX * 0.48), y: 114, code: bp.weapons[2] },
+    { x: Math.round(arenaX * 0.63), y: 110, code: bp.weapons[0] },
+    { x: Math.round(arenaX * 0.76), y: 114, code: 'B' },
+    { x: Math.round(arenaX * 0.88), y: 112, code: bp.weapons[3] },
+    { x: Math.round(arenaX * 0.95), y: 116, code: bp.weapons[1] },
   ];
 
   const hoverbikeZone: HoverbikeZoneDef | undefined = bp.hasHoverbike
-    ? { startX: Math.round(arenaX * 0.2), endX: Math.round(arenaX * 0.39) }
+    ? { startX: Math.round(arenaX * 0.14), endX: Math.round(arenaX * 0.27) }
     : undefined;
 
   const miniBoss: MiniBossDef = {
-    triggerX: ambushX,
+    triggerX: miniBossX,
     name: bp.miniBossName,
     subtitle: bp.miniBossSub,
     kind: bp.miniBossKind,
-    hp: 36 + bp.id * 3,
+    hp: 38 + bp.id * 3,
   };
 
   const ambush: AmbushDef = {
     triggerX: ambushX,
-    title: 'AMBUSH DETECTED',
+    title: 'TACTICAL AMBUSH',
     subtitle: bp.ambushSub,
     spawns: [
       { kind: bp.enemyPool[0] ?? 'trooper', x: ambushX - 80, y: ambushSegY, patrolWidth: 130 },
-      { kind: 'jetpack', x: ambushX + 180, y: 165 },
+      { kind: bp.id >= 2 ? 'sniper' : 'jetpack', x: ambushX + 210, y: bp.id >= 2 ? ambushSegY - 92 : 165 },
       { kind: bp.enemyPool[bp.enemyPool.length - 1] ?? 'elite_mech', x: ambushX + 360, y: ambushSegY, patrolWidth: 140 },
     ],
   };
@@ -273,11 +301,16 @@ function buildHorizontalStage(bp: HorizontalBlueprint): StageConfig {
     groundSegments,
     bridges,
     landmines,
+    barrels,
     platforms,
     hazards,
     enemies,
     supplyPods,
     bombPickup: { x: Math.round(arenaX * 0.36), y: 204 },
+    bombPickups: [
+      { x: Math.round(arenaX * 0.34), y: 204 },
+      { x: Math.round(arenaX * 0.74), y: 204 },
+    ],
     ambush,
     miniBoss,
     hoverbikeZone,
@@ -288,7 +321,8 @@ function buildHorizontalStage(bp: HorizontalBlueprint): StageConfig {
 function buildVerticalStage(bp: VerticalBlueprint): StageConfig {
   const rng = makeRng(bp.seed);
   const length = 800;
-  const worldHeight = bp.worldHeight;
+  // Nearly double vertical climb height so vertical stages feel epic and rewarding
+  const worldHeight = Math.round((bp.worldHeight * 1.9) / 32) * 32;
   const icy = (bp.frictionMultiplier ?? 1) < 0.5;
   const startFloorY = worldHeight - 54;
   const bossFloorY = 396;
@@ -297,6 +331,7 @@ function buildVerticalStage(bp: VerticalBlueprint): StageConfig {
   const groundSegments = [{ x: 0, w: length, y: startFloorY }];
   const platforms: PlatformDef[] = [];
   const landmines: LandmineDef[] = [];
+  const barrels: BarrelDef[] = [];
   const hazards: HazardDef[] = [];
   const enemies: EnemySpawnDef[] = [];
 
@@ -308,12 +343,14 @@ function buildVerticalStage(bp: VerticalBlueprint): StageConfig {
   while (tierY > bossFloorY + 58) {
     const pattern = tierIdx % 4;
     if (pattern === 0) {
-      // Left & Right split ledges
-      platforms.push({ x: 48, y: tierY, w: 192, oneWay: true, icy });
-      platforms.push({ x: 560, y: tierY, w: 192, oneWay: true, icy });
-      if (tierIdx > 1 && rng() > 0.32) {
-        const k = bp.enemyPool[Math.floor(rng() * bp.enemyPool.length)];
-        const ex = rng() > 0.5 ? 144 : 656;
+      // Left & Right split ledges (one may crumble on higher tiers)
+      const crumbSide = tierIdx >= 4 && rng() > 0.62 ? (rng() > 0.5 ? 'left' : 'right') : 'none';
+      platforms.push({ x: 48, y: tierY, w: 192, oneWay: true, icy, crumbling: crumbSide === 'left' });
+      platforms.push({ x: 560, y: tierY, w: 192, oneWay: true, icy, crumbling: crumbSide === 'right' });
+      if (tierIdx > 1 && rng() > 0.45) {
+        const useSniper = tierIdx >= 3 && rng() > 0.55;
+        const k: EnemyKind = useSniper ? 'sniper' : bp.enemyPool[Math.floor(rng() * bp.enemyPool.length)];
+        const ex = crumbSide === 'left' ? 656 : crumbSide === 'right' ? 144 : rng() > 0.5 ? 144 : 656;
         enemies.push({
           kind: k,
           x: ex,
@@ -325,10 +362,13 @@ function buildVerticalStage(bp: VerticalBlueprint): StageConfig {
       // Center bridge ledge (with occasional horizontal moving lift)
       const moving = tierIdx >= 3 && rng() > 0.55 ? { dx: 72, dy: 0, speed: 65 } : undefined;
       platforms.push({ x: 272, y: tierY, w: 256, oneWay: true, icy, moving });
-      if (rng() > 0.45) {
+      if (!moving && rng() > 0.52) {
         landmines.push({ x: 400 + Math.round((rng() - 0.5) * 80), y: tierY });
       }
-      if (rng() > 0.35) {
+      if (!moving && rng() > 0.62) {
+        barrels.push({ x: 320 + Math.round(rng() * 160), y: tierY });
+      }
+      if (rng() > 0.48) {
         const k = bp.enemyPool[Math.floor(rng() * bp.enemyPool.length)];
         enemies.push({
           kind: k,
@@ -341,18 +381,22 @@ function buildVerticalStage(bp: VerticalBlueprint): StageConfig {
       // Staggered dual mid-inner ledges
       platforms.push({ x: 112, y: tierY, w: 192, oneWay: true, icy });
       platforms.push({ x: 496, y: tierY, w: 192, oneWay: true, icy });
-      if (bp.hazardKind && bp.hazardKind !== 'none' && rng() > 0.5) {
+      if (bp.hazardKind && bp.hazardKind !== 'none' && rng() > 0.44) {
         const hx = rng() > 0.5 ? 190 : 580;
+        const period = Math.max(1650, 2250 - bp.id * 25);
         if (bp.hazardKind === 'steam') {
-          hazards.push({ kind: 'steam', x: hx, y: tierY - 82, w: 36, h: 82, periodMs: 2200 });
+          hazards.push({ kind: 'steam', x: hx, y: tierY - 82, w: 36, h: 82, periodMs: period });
         } else {
-          hazards.push({ kind: 'laser_gate', x: hx, y: tierY - 88, w: 20, h: 88, periodMs: 2100 });
+          hazards.push({ kind: 'laser_gate', x: hx, y: tierY - 88, w: 20, h: 88, periodMs: period });
         }
       }
     } else {
-      // Wide tactical landing + optional side turret
+      // Wide tactical landing + optional barrel & defender
       platforms.push({ x: 240, y: tierY, w: 320, oneWay: true, icy });
-      if (rng() > 0.3) {
+      if (rng() > 0.55) {
+        barrels.push({ x: 286 + Math.round(rng() * 220), y: tierY });
+      }
+      if (rng() > 0.44) {
         const k = bp.enemyPool[Math.floor(rng() * bp.enemyPool.length)];
         enemies.push({
           kind: k,
@@ -381,10 +425,12 @@ function buildVerticalStage(bp: VerticalBlueprint): StageConfig {
 
   const midY = Math.round((startFloorY + bossFloorY) * 0.52);
   const supplyPods: ScriptedSupplyPodDef[] = [
-    { x: 400, y: startFloorY - 220, code: bp.weapons[0] },
-    { x: 400, y: Math.round(worldHeight * 0.68), code: bp.weapons[1] },
+    { x: 400, y: startFloorY - 240, code: bp.weapons[0] },
+    { x: 400, y: Math.round(worldHeight * 0.78), code: bp.weapons[1] },
+    { x: 400, y: Math.round(worldHeight * 0.64), code: 'B' },
     { x: 400, y: midY - 120, code: bp.weapons[2] },
-    { x: 400, y: Math.round(worldHeight * 0.28), code: 'B' },
+    { x: 400, y: Math.round(worldHeight * 0.36), code: bp.weapons[0] },
+    { x: 400, y: Math.round(worldHeight * 0.22), code: 'B' },
     { x: 400, y: bossFloorY + 140, code: bp.weapons[3] },
   ];
 
@@ -420,11 +466,16 @@ function buildVerticalStage(bp: VerticalBlueprint): StageConfig {
     groundSegments,
     bridges: [],
     landmines,
+    barrels,
     platforms,
     hazards,
     enemies,
     supplyPods,
     bombPickup: { x: 400, y: midY - 64 },
+    bombPickups: [
+      { x: 400, y: Math.round(worldHeight * 0.72) },
+      { x: 400, y: midY - 64 },
+    ],
     miniBoss,
     arenaPlatforms,
   };
@@ -644,8 +695,8 @@ export const STAGES: StageConfig[] = [
     id: 3,
     name: 'CASCADE WATERFALL',
     subtitle: 'SECTOR 03 // HYDRO-CLIFF ASCENT',
-    bossName: 'TORRENT WYVERN MK-I',
-    bossSubtitle: 'HYDRO-TURBINE ASSAULT DRONE',
+    bossName: 'CATARACT-03 HYDRO-GUARDIAN',
+    bossSubtitle: 'MULTI-NODE TURBINE CARRIER',
     worldHeight: 2850,
     bgKey: 'bg_waterfall',
     bgmTrack: 'ascent',

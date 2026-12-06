@@ -1,6 +1,7 @@
 import Phaser from 'phaser';
 import { setTouchControls } from '../platform';
 import { gamepadManager } from '../input/GamepadManager';
+import { GAME_CONFIG } from '../gameConfig';
 
 interface SparkParticle {
   rect: Phaser.GameObjects.Rectangle;
@@ -11,8 +12,11 @@ interface SparkParticle {
 }
 
 export class SplashScene extends Phaser.Scene {
-  private static readonly DURATION_MS = 5000;
-  private static readonly FADE_OUT_START_MS = 4350;
+  private static readonly DURATION_MS = GAME_CONFIG.timing.splashDurationMs;
+  private static readonly FADE_OUT_START_MS = Math.max(
+    0,
+    GAME_CONFIG.timing.splashDurationMs - GAME_CONFIG.timing.splashFadeOutMs,
+  );
 
   private elapsedMs = 0;
   private exiting = false;
