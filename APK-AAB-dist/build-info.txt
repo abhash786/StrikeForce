@@ -1,7 +1,7 @@
 App Name     : StrikeForce
 App ID       : com.strikeforce.game
 Version      : 1.0.0 (versionCode 1)
-Built At     : 2026-12-06 11:20:39 +05:30
+Built At     : 2026-12-06 12:07:43 +05:30
 Keystore     : C:\Users\ABhash\.android\strikeforce-upload.jks
 Key Alias    : strikeforce
 Output Files :
